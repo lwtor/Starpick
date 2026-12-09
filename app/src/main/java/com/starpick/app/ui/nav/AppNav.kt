@@ -41,6 +41,7 @@ import com.starpick.app.core.model.VodItem
 import com.starpick.app.core.model.WatchProgress
 import com.starpick.app.ui.screen.DetailScreen
 import com.starpick.app.ui.screen.DiscoverScreen
+import com.starpick.app.ui.screen.DownloadsScreen
 import com.starpick.app.ui.screen.DiscoverUiState
 import com.starpick.app.ui.screen.HomeScreen
 import com.starpick.app.ui.screen.HomeUiState
@@ -75,6 +76,9 @@ sealed interface Screen {
      * 匹配诊断日志。低频且只用于排查，收在设置二级页，不进一级页面。
      */
     data object MatchLog : Screen
+
+    /** 离线下载管理：设置里的二级页，查看进度 / 重试 / 删除。 */
+    data object Downloads : Screen
 
     /**
      * [enrichAnchor] 非空时，详情页会按这个锚点在后台补齐其余源。
@@ -196,6 +200,8 @@ fun StarpickNav(container: AppContainer) {
 
         is Screen.MatchLog -> MatchLogScreen(onBack = pop)
 
+        is Screen.Downloads -> DownloadsScreen(container = container, onBack = pop)
+
         else -> {
             Scaffold(
                 // 顶部 inset 不再由 Scaffold 统一给：首页 Hero 要顶到状态栏下，
@@ -260,6 +266,7 @@ fun StarpickNav(container: AppContainer) {
                             health = sourceHealthState,
                             onOpenSources = { stack.add(Screen.Sources) },
                             onOpenMatchLog = { stack.add(Screen.MatchLog) },
+                            onOpenDownloads = { stack.add(Screen.Downloads) },
                         )
                     }
                 }

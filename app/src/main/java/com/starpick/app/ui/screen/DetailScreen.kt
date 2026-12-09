@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,10 +31,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -152,6 +156,7 @@ fun DetailScreen(
     var resumeRecord by remember(group) { mutableStateOf<WatchProgress?>(null) }
     var lineIndex by remember(group) { mutableStateOf(0) }
     var expanded by remember(group) { mutableStateOf(false) }
+    var showDownloadDialog by remember(group) { mutableStateOf(false) }
     var douban by remember(group) { mutableStateOf<DoubanDetail?>(null) }
     var doubanLoading by remember(group) { mutableStateOf(true) }
     // 是否仍在后台找源：只有豆瓣条目起步（占位组）时为真，补到真实源或确认找不到后清零。
@@ -744,7 +749,8 @@ fun DetailScreen(
                 item {
                     SectionHeader(
                         title = "选集",
-                        trailing = if (episodes.isEmpty()) null else "共 ${episodes.size} 集",
+                        trailing = if (episodes.isEmpty()) null else "缓存 · 共 ${episodes.size} 集",
+                        onTrailingClick = if (episodes.isEmpty()) null else ({ showDownloadDialog = true }),
                     )
                 }
                 item {
@@ -818,7 +824,105 @@ fun DetailScreen(
                 )
             }
         }
+
+        if (showDownloadDialog) {
+            DownloadEpisodesDialog(
+                title = resolved.title,
+                episodes = episodes,
+                onDismiss = { showDownloadDialog = false },
+                onConfirm = { picked ->
+                    showDownloadDialog = false
+                    val now = System.currentTimeMillis()
+                    val tasks = picked.map { index ->
+                        val ep = episodes[index]
+                        com.starpick.app.core.model.DownloadTask(
+                            key = com.starpick.app.core.model.DownloadTask.keyOf(
+                                resolved.sourceId, resolved.vodId, safeLineIndex, index,
+                            ),
+                            title = resolved.title,
+                            cover = resolved.cover,
+                            sourceId = resolved.sourceId,
+                            vodId = resolved.vodId,
+                            lineIndex = safeLineIndex,
+                            episodeIndex = index,
+                            episodeName = ep.name,
+                            url = ep.url,
+                            status = com.starpick.app.core.model.DownloadTask.Status.QUEUED,
+                            createdAt = now,
+                        )
+                    }
+                    scope.launch { container.downloadManager.enqueue(tasks) }
+                },
+            )
+        }
     }
+}
+
+/**
+ * 选集下载对话框：多选要缓存的集，确认后入下载队列。
+ *
+ * 只列当前线路（selected line）的集数——线路切换后下载的是同一集不同线路，
+ * 用 keyOf 里的 lineIndex 区分，互不覆盖。
+ */
+@Composable
+private fun DownloadEpisodesDialog(
+    title: String,
+    episodes: List<com.starpick.app.core.model.Episode>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<Int>) -> Unit,
+) {
+    var picked by remember { mutableStateOf(setOf<Int>()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("缓存《${title.take(20)}》", color = Ink.Text1) },
+        text = {
+            Column {
+                Text(
+                    "选择要离线观看的集数（${episodes.size} 集）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Ink.Text2,
+                )
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.height(280.dp),
+                ) {
+                    items(episodes.size) { index ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    picked = if (index in picked) picked - index else picked + index
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = index in picked,
+                                onCheckedChange = { checked ->
+                                    picked = if (checked) picked + index else picked - index
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                episodes[index].name.ifBlank { "第 ${index + 1} 集" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Ink.Text1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (picked.isNotEmpty()) onConfirm(picked.sorted()) },
+                enabled = picked.isNotEmpty(),
+            ) { Text("下载 ${picked.size} 集") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 /** 顶部封面态：豆瓣海报铺底 + 渐变 + 片名/评分元信息 + 中央播放键。 */

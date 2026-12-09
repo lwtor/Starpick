@@ -136,6 +136,48 @@ class AppContainer(context: Context) {
     /** 播放地址探测：把分享页 / 藏了扩展名的 HLS 地址转成播放器能直接吃的形式。 */
     val streams = StreamResolver(httpClient)
 
+    /**
+     * 已下载剧集的 m3u8 列表地址。这些列表用不带小时桶的稳定 key 缓存，
+     * 这样断网时播放器解析列表仍能命中本地分片。普通「边看边缓存」仍走小时桶，
+     * 避免源站换 CDN 后一直用旧地址。
+     */
+    private val offlineManifestUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        // 重启后重新登记已下载完成的剧集，离线可播不依赖本次会话。
+        appScope.launch {
+            store.downloads.collect { tasks ->
+                tasks.filter { it.status == com.starpick.app.core.model.DownloadTask.Status.DONE }
+                    .forEach { offlineManifestUrls.add(it.url) }
+            }
+        }
+    }
+
+    fun registerOfflineManifest(url: String) { offlineManifestUrls.add(url) }
+
+    /** 拉原始字节：下载器解析 m3u8 用，复用播放器同款 UA 与跨协议重定向。 */
+    suspend fun fetchBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
+        val source = DefaultHttpDataSource.Factory()
+            .setUserAgent(HTTP_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+            .createDataSource()
+        try {
+            source.open(DataSpec.Builder().setUri(url).build())
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (isActive) {
+                val n = source.read(buffer, 0, buffer.size)
+                if (n == -1) break
+                out.write(buffer, 0, n)
+            }
+            out.toByteArray()
+        } finally {
+            runCatching { source.close() }
+        }
+    }
+
     // ── 播放缓存（边看边缓存）──────────────────────────────────────
 
     /**
@@ -195,14 +237,18 @@ class AppContainer(context: Context) {
             .setCacheKeyFactory(
                 object : CacheKeyFactory {
                     override fun buildCacheKey(dataSpec: DataSpec): String =
-                        cacheKeyOf(dataSpec.uri.toString())
+                        cacheKeyFor(dataSpec.uri.toString())
                 },
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
     /** 播放列表/分片 URL 对应的缓存 key，给进度条查询「这一段是否已落盘」用。 */
-    fun cacheKeyForUrl(url: String): String = Companion.cacheKeyOf(url)
+    fun cacheKeyForUrl(url: String): String = cacheKeyFor(url)
+
+    /** 已下载剧集的列表走稳定 key（离线可播），其余仍按小时桶。 */
+    private fun cacheKeyFor(url: String): String =
+        if (offlineManifestUrls.contains(url)) "$url#offline" else Companion.cacheKeyOf(url)
 
     /**
      * 主动把一个分片下载进磁盘缓存（当前位置前后 5 分钟预加载用）。
@@ -231,10 +277,16 @@ class AppContainer(context: Context) {
         }
     }
 
+    /** 离线下载调度器。依赖上面的缓存与数据源，放在其后初始化。 */
+    val downloadManager = com.starpick.app.platform.download.DownloadManager(this)
+
     /** 清空播放缓存，返回释放的字节数。内部已切 IO，调用方直接 await 即可。 */
     suspend fun clearMediaCache(): Long = withContext(Dispatchers.IO) {
         val before = mediaCacheBytes
         mediaCache.keys.toList().forEach { mediaCache.removeResource(it) }
+        // 缓存没了，下载任务就不能继续标「已完成」，否则用户以为能离线看却播不了。
+        offlineManifestUrls.clear()
+        store.clearDownloads()
         (before - mediaCacheBytes).coerceAtLeast(0L)
     }
 

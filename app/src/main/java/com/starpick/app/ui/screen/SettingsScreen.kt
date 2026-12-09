@@ -81,6 +81,7 @@ fun SettingsScreen(
     health: SourceHealthUiState,
     onOpenSources: () -> Unit,
     onOpenMatchLog: () -> Unit,
+    onOpenDownloads: () -> Unit,
 ) {
     val sources by container.store.sources.collectAsState()
     val enabledCount = sources.count { it.enabled }
@@ -108,6 +109,10 @@ fun SettingsScreen(
 
         item { SettingsSectionHeader(title = "播放与存储", topPadding = 26.dp) }
         item { CacheCard(container) }
+        item {
+            Spacer(Modifier.height(10.dp))
+            DownloadsEntryCard(container, onClick = onOpenDownloads)
+        }
         item {
             Spacer(Modifier.height(10.dp))
             MatchLogEntryCard(onClick = onOpenMatchLog)
@@ -229,6 +234,59 @@ private fun SourcesEntryCard(
 }
 
 // ---------------------------------------------------------------- 播放与存储
+
+/** 离线下载入口：显示当前任务数，让「下过哪些集」一眼可见。 */
+@Composable
+private fun DownloadsEntryCard(container: AppContainer, onClick: () -> Unit) {
+    val jobs by container.downloadManager.jobs.collectAsState()
+    val done = jobs.count { it.status == com.starpick.app.core.model.DownloadTask.Status.DONE }
+    val active = jobs.count {
+        it.status == com.starpick.app.core.model.DownloadTask.Status.DOWNLOADING ||
+            it.status == com.starpick.app.core.model.DownloadTask.Status.QUEUED
+    }
+    val summary = when {
+        active > 0 -> "$active 项下载中"
+        done > 0 -> "已缓存 $done 集，可离线观看"
+        else -> "在选集里点「缓存」即可离线观看"
+    }
+    Row(
+        modifier = Modifier
+            .settingsCard()
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.CloudDownload,
+            contentDescription = null,
+            tint = Ink.Text2,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "离线下载",
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                color = Ink.Text1,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = Ink.Text3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = Ink.Text3,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
 
 /**
  * 匹配诊断入口。

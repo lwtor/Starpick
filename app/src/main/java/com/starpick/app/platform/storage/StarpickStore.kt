@@ -1,6 +1,7 @@
 package com.starpick.app.platform.storage
 
 import android.content.Context
+import com.starpick.app.core.model.DownloadTask
 import com.starpick.app.core.model.SourceSite
 import com.starpick.app.core.model.VodItem
 import com.starpick.app.core.model.historyKeyOf
@@ -49,12 +50,14 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
     private val _progress = MutableStateFlow(state.value.progress.sortedByDescending { it.updatedAt })
     private val _recent = MutableStateFlow(state.value.recent)
     private val _searchHistory = MutableStateFlow(state.value.searchHistory)
+    private val _downloads = MutableStateFlow(state.value.downloads.sortedByDescending { it.createdAt })
 
     override val sources: StateFlow<List<SourceSite>> = _sources.asStateFlow()
     override val favorites: StateFlow<List<VodItem>> = _favorites.asStateFlow()
     override val progress: StateFlow<List<WatchProgress>> = _progress.asStateFlow()
     val recent: StateFlow<List<VodItem>> = _recent.asStateFlow()
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+    val downloads: StateFlow<List<DownloadTask>> = _downloads.asStateFlow()
 
     override suspend fun add(name: String, baseUrl: String) {
         val site = SourceSite(
@@ -141,6 +144,30 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
 
     suspend fun clearSearchHistory() = mutate { it.copy(searchHistory = emptyList()) }
 
+    // ── 离线下载任务 ───────────────────────────────────────────────
+    // 只记「下过哪些集 + 进度」，真正的字节在 SimpleCache 里；删任务不删缓存，
+    // 由 DownloadManager 决定是否连带清理那几集的分片。
+
+    /** 同一集（key 相同）只保留一条，重复入队视为更新。 */
+    suspend fun saveDownload(task: DownloadTask) = mutate { snapshot ->
+        snapshot.copy(
+            downloads = (snapshot.downloads.filterNot { it.key == task.key } + task)
+                .sortedByDescending { it.createdAt },
+        )
+    }
+
+    suspend fun saveDownloads(tasks: Collection<DownloadTask>) = mutate { snapshot ->
+        val byKey = snapshot.downloads.associateBy { it.key }.toMutableMap()
+        tasks.forEach { byKey[it.key] = it }
+        snapshot.copy(downloads = byKey.values.sortedByDescending { it.createdAt })
+    }
+
+    suspend fun removeDownload(key: String) = mutate { snapshot ->
+        snapshot.copy(downloads = snapshot.downloads.filterNot { it.key == key })
+    }
+
+    suspend fun clearDownloads() = mutate { it.copy(downloads = emptyList()) }
+
     private suspend fun mutate(transform: (State) -> State) {
         mutex.withLock {
             val next = transform(state.value)
@@ -159,6 +186,7 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
         _progress.value = snapshot.progress.sortedByDescending { it.updatedAt }
         _recent.value = snapshot.recent
         _searchHistory.value = snapshot.searchHistory
+        _downloads.value = snapshot.downloads.sortedByDescending { it.createdAt }
     }
 
     private fun load(): State = runCatching {
@@ -173,6 +201,7 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
         val progress: List<WatchProgress> = emptyList(),
         val recent: List<VodItem> = emptyList(),
         val searchHistory: List<String> = emptyList(),
+        val downloads: List<DownloadTask> = emptyList(),
     )
 
     private fun State.toJson(): JsonObject = buildJsonObject {
@@ -181,6 +210,7 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
         put("progress", JsonArray(progress.map { it.toJson() }))
         put("recent", JsonArray(recent.map { it.toJson() }))
         put("searchHistory", JsonArray(searchHistory.map { JsonPrimitive(it) }))
+        put("downloads", JsonArray(downloads.map { it.toJson() }))
     }
 
     private fun JsonObject.toState(): State = State(
@@ -204,6 +234,19 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
         searchHistory = array("searchHistory")
             .mapNotNull { (it as? JsonPrimitive)?.content?.takeIf(String::isNotBlank) }
             .take(SEARCH_HISTORY_LIMIT),
+        // 上次退出时还在下载/排队的，重启后没法自动续（内存里的 Job 没了），
+        // 标成失败让用户在下载页手动重试，避免永远卡在「下载中」。
+        downloads = array("downloads")
+            .mapNotNull { (it as? JsonObject)?.toDownload() }
+            .map { task ->
+                if (task.status == DownloadTask.Status.DOWNLOADING ||
+                    task.status == DownloadTask.Status.QUEUED
+                ) {
+                    task.copy(status = DownloadTask.Status.FAILED, error = "应用重启，需重试")
+                } else {
+                    task
+                }
+            },
     )
 
     private fun SourceSite.toJson(): JsonObject = buildJsonObject {
@@ -276,6 +319,41 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
         positionMs = long("positionMs"),
         durationMs = long("durationMs"),
         updatedAt = long("updatedAt"),
+    )
+
+    private fun DownloadTask.toJson(): JsonObject = buildJsonObject {
+        put("key", key)
+        put("title", title)
+        put("cover", cover)
+        put("sourceId", sourceId)
+        put("vodId", vodId)
+        put("lineIndex", JsonPrimitive(lineIndex))
+        put("episodeIndex", JsonPrimitive(episodeIndex))
+        put("episodeName", episodeName)
+        put("url", url)
+        put("status", status.name)
+        put("total", JsonPrimitive(total))
+        put("done", JsonPrimitive(done))
+        put("error", error)
+        put("createdAt", JsonPrimitive(createdAt))
+    }
+
+    private fun JsonObject.toDownload(): DownloadTask = DownloadTask(
+        key = str("key"),
+        title = str("title"),
+        cover = str("cover"),
+        sourceId = str("sourceId"),
+        vodId = str("vodId"),
+        lineIndex = int("lineIndex"),
+        episodeIndex = int("episodeIndex"),
+        episodeName = str("episodeName"),
+        url = str("url"),
+        status = runCatching { DownloadTask.Status.valueOf(str("status")) }
+            .getOrDefault(DownloadTask.Status.FAILED),
+        total = int("total"),
+        done = int("done"),
+        error = str("error"),
+        createdAt = long("createdAt"),
     )
 
     private fun JsonObject.array(key: String): List<JsonElement> =
