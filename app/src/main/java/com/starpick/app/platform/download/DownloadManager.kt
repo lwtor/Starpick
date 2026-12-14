@@ -8,7 +8,6 @@ import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import com.starpick.app.AppContainer
 import com.starpick.app.core.model.DownloadTask
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,8 +17,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import java.io.ByteArrayInputStream
 
 /**
@@ -76,9 +73,7 @@ class DownloadManager(private val container: AppContainer) {
 
     fun retry(task: DownloadTask) {
         container.appScope.launch {
-            container.store.saveDownload(task.copy(status = DownloadTask.Status.QUEUED, error = ""))
-            queueLock.withLock { pending.addLast(task.key) }
-            ensureWorker()
+            enqueue(listOf(task.copy(error = "")))
         }
     }
 
@@ -113,30 +108,14 @@ class DownloadManager(private val container: AppContainer) {
         }
     }
 
-    @OptIn(UnstableApi::class)
     private suspend fun runTask(task: DownloadTask) {
-        update(task.key) { it.copy(status = DownloadTask.Status.DOWNLOADING, error = "") }
-        try {
-            val urls = resolveSegmentUrls(task.url)
-            if (urls.isEmpty()) throw IllegalStateException("解析不到播放分片")
-            container.registerOfflineManifest(task.url)
-            var done = 0
-            update(task.key) { it.copy(total = urls.size, done = 0) }
-            for (url in urls) {
-                if (!container.appScope.isActive) throw CancellationException()
-                // prefetchSegment 已做缓存命中判断，重复下载同一集不会二次写盘。
-                container.prefetchSegment(url)
-                done++
-                update(task.key) { it.copy(done = done) }
-            }
-            update(task.key) { it.copy(status = DownloadTask.Status.DONE, done = urls.size) }
-        } catch (e: CancellationException) {
-            update(task.key) { it.copy(status = DownloadTask.Status.FAILED, error = "已取消") }
-        } catch (t: Throwable) {
-            update(task.key) {
-                it.copy(status = DownloadTask.Status.FAILED, error = t.message?.take(80) ?: "下载失败")
-            }
-        }
+        runDownloadAttempt(
+            task = task,
+            resolveUrls = ::resolveSegmentUrls,
+            registerManifest = container::registerOfflineManifest,
+            prefetch = container::prefetchSegment,
+            publish = { next -> update(task.key) { next } },
+        )
     }
 
     private suspend fun update(key: String, transform: (DownloadTask) -> DownloadTask) {

@@ -69,4 +69,6 @@ dependencies {
 
     // GitHub Release 应用内自升级（vendored 模块，见 updater/NOTICE）
     implementation(project(":updater"))
+
+    testImplementation("junit:junit:4.13.2")
 }
