@@ -44,13 +44,7 @@ ANDROID_HOME="$HOME/Library/Android/sdk" \
 
 ## 发布与自升级
 
-自升级读 GitHub 的 `releases/latest`（draft 与 prerelease 不参与），并按以下规则判定更新：
-
-- 资产名尾部 `-<versionCode>` 优先，如 `Starpick-2.apk` → versionCode `2`；读不到时回退到 tag `vX.Y.Z` 折算（`v0.1.0` → `1000`）。
-- release 的 versionCode 必须**严格大于**已装版本才算更新，相等即视为最新。
-- 每次发布请同步提升 `app/build.gradle.kts` 的 `versionCode`，否则客户端永远收不到更新。
-
-发布步骤：`gh release create v0.1.1 app/build/outputs/apk/debug/app-debug.apk#Starpick-<versionCode>.apk`（资产名尾部带上真实 versionCode）。
+更新器以 GitHub 正式 Release 的版本 tag（例如 v0.9.51）判定更新。发布 APK 必须使用星匣正式签名，并保留固定名 Starpick.apk 供回退路径使用。构建、校验和发布见 [发布文档](docs/release.md)。
 
 ## 说明
 

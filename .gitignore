@@ -14,3 +14,10 @@ captures/
 # WorkBuddy 项目笔记，仅本地保留
 .workbuddy/
 tools/
+
+# Release credentials are local only.
+*.p12
+*.jks
+*.keystore
+keystore.properties
+keystore-vault.properties

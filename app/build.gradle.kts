@@ -1,3 +1,7 @@
+import java.io.File
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Properties
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -9,6 +13,80 @@ plugins {
 // 每次构建求值一次，跟着 BuildConfig 进 APK：装到手机上也能看出这个包是哪天打的。
 // 注意别开 configuration cache，否则这个时间会被缓存固定住。
 val buildTimeStamp: String = SimpleDateFormat("yyyy-MM-dd HH:mm").format(Date())
+
+val signingProperties = Properties().apply {
+    val localFile = rootProject.file("keystore.properties")
+    if (localFile.isFile) localFile.inputStream().use { load(it) }
+}
+val starpickStore = (System.getenv("STARPICK_RELEASE_KEYSTORE") ?: signingProperties.getProperty("storeFile"))
+    ?.let { rootProject.file(it) }
+val starpickStorePassword = System.getenv("STARPICK_RELEASE_PASSWORD_FILE")
+    ?.let { rootProject.file(it).takeIf(File::isFile)?.readText()?.trimEnd('\r', '\n') }
+    ?: signingProperties.getProperty("storePassword")
+val starpickAlias = "starpick-release"
+val releaseSigningReady = starpickStore?.isFile == true && !starpickStorePassword.isNullOrEmpty()
+val pinnedSigner = rootProject.file("signing/release-cert.sha256")
+fun expectedFingerprint(): String = pinnedSigner.readText().trim().lowercase().also {
+    check(it.matches(Regex("[a-f0-9]{64}"))) { "Invalid Starpick release certificate fingerprint." }
+}
+
+val verifyReleaseSigningIdentity = tasks.register("verifyReleaseSigningIdentity") {
+    group = "verification"
+    notCompatibleWithConfigurationCache("Signing verification uses local credentials.")
+    doLast {
+        check(releaseSigningReady) { "Starpick release signing is not configured. See docs/release.md." }
+        val password = requireNotNull(starpickStorePassword).toCharArray()
+        try {
+            val store = KeyStore.getInstance("PKCS12")
+            requireNotNull(starpickStore).inputStream().use { store.load(it, password) }
+            check(store.isKeyEntry(starpickAlias) && store.getKey(starpickAlias, password) != null) {
+                "Starpick release key is not available under the expected alias."
+            }
+            val actual = MessageDigest.getInstance("SHA-256")
+                .digest(store.getCertificate(starpickAlias).encoded)
+                .joinToString("") { "%02x".format(it) }
+            check(actual == expectedFingerprint()) { "Starpick release key does not match the pinned certificate." }
+        } finally {
+            password.fill('\u0000')
+        }
+    }
+}
+
+val releaseApk = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
+val verifyReleaseApk = tasks.register("verifyReleaseApk") {
+    group = "verification"
+    notCompatibleWithConfigurationCache("APK verification runs against the built file.")
+    doLast {
+        val apk = releaseApk.get().asFile
+        check(apk.isFile) { "Starpick release APK is missing." }
+        val sdkProperties = Properties().apply {
+            val localFile = rootProject.file("local.properties")
+            if (localFile.isFile) localFile.inputStream().use { load(it) }
+        }
+        val sdk = requireNotNull(sdkProperties.getProperty("sdk.dir")
+            ?: System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")) {
+            "Android SDK path is not configured."
+        }
+        val jar = File(sdk, "build-tools").listFiles().orEmpty()
+            .map { File(it, "lib/apksigner.jar") }.filter { it.isFile }
+            .maxByOrNull { it.parentFile.parentFile.name }
+            ?: error("Android SDK apksigner is unavailable.")
+        val java = File(System.getProperty("java.home"), "bin/" +
+            if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java")
+        val process = ProcessBuilder(
+            java.absolutePath, "-jar", jar.absolutePath, "verify", "--print-certs", apk.absolutePath,
+        ).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        check(process.waitFor() == 0) { "Starpick APK signature verification failed." }
+        val signers = Regex("(?i)certificate SHA-256 digest:\\s*([a-f0-9:]+)").findAll(output)
+            .map { it.groupValues[1].replace(":", "").lowercase() }.toSet()
+        check(signers == setOf(expectedFingerprint())) { "Starpick APK signer does not match the pinned certificate." }
+    }
+}
+tasks.configureEach {
+    if (name == "preReleaseBuild") dependsOn(verifyReleaseSigningIdentity)
+    if (name == "assembleRelease") finalizedBy(verifyReleaseApk)
+}
 
 android {
     namespace = "com.starpick.app"
@@ -28,8 +106,21 @@ android {
         buildConfigField("String", "BUILD_TIME", "\"$buildTimeStamp\"")
     }
 
+    signingConfigs {
+        if (releaseSigningReady) {
+            create("release") {
+                storeFile = starpickStore
+                storeType = "PKCS12"
+                storePassword = starpickStorePassword
+                keyAlias = starpickAlias
+                keyPassword = starpickStorePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (releaseSigningReady) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
         }
     }
