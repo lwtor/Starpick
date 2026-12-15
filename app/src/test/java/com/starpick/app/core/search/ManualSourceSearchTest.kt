@@ -106,6 +106,29 @@ class ManualSourceSearchTest {
         assertFalse(result.single().canPageOriginal)
     }
 
+    @Test fun seriesPreviewPrefersOriginalReleaseOrderOverMirrorCount() {
+        val films = (1..8).map { n ->
+            val title = "银河旅人第${n}部"
+            val year = "${2000 + n}"
+            (1..n).map { mirror -> item("source-$mirror", "movie-$n", title, year, "冒险") }
+        }
+        val reunion = (1..10).map { mirror ->
+            item("source-$mirror", "special", "银河旅人重聚", "1999", "纪录片,真人秀")
+        }
+        val chapterWithoutYear = item("a", "unknown", "银河旅人番外篇")
+        val result = rankManualSearch(
+            SearchOutcome(reunion + films.reversed().flatten() + chapterWithoutYear),
+            "银河旅人",
+        )
+        assertEquals(films.take(5).map { it.first().title }, result.groups.take(5).map { it.title })
+        assertEquals(reunion.first().title, result.groups.last().title)
+        // An explicit documentary query must not demote its exact title.
+        assertEquals(
+            reunion.first().title,
+            rankManualSearch(SearchOutcome(films.flatten() + reunion), "银河旅人重聚").groups.first().title,
+        )
+    }
+
     @Test fun unbracketedNumberInFilmTitleIsNotTreatedAsReleaseYear() {
         val film = item("a", "1", "银翼杀手 2049", "2017")
         val original = item("b", "2", "银翼杀手", "1982")

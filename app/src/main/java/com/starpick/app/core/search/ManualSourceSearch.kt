@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 private val formatNoise = Regex("[\\s\\p{Z}·•・‧:：.．\\-—_／/]+")
 private val yearSuffix = Regex("""[(（\[【]((?:19|20)\d{2})[)）\]】]$""")
 private val yearField = Regex("""^(?:19|20)\d{2}$""")
+private val supplementalCategory = Regex("纪录|记录片|真人秀|综艺|documentary|reality", RegexOption.IGNORE_CASE)
 private val punctuatedCjk = Regex("""[\p{IsHan}]{3,16}""")
 
 private const val MAX_EXTRA_REQUESTS = 8
@@ -87,15 +88,40 @@ internal fun rankManualSearch(
     hints: List<DoubanSubject> = emptyList(),
 ): SearchOutcome {
     val hint = trustedHint(keyword, hints)
-    val groups = outcome.items.groupBy {
+    val ranked = outcome.items.groupBy {
         Triple(titleIdentity(it.title).key, it.yearOf(), it.isDerivative())
-    }.values.map { items -> SearchGroup(items.first().title, items) }
-        .sortedWith(
-            compareByDescending<SearchGroup> { group -> group.items.maxOf { relevance(keyword, hint, it) } }
-                .thenByDescending { it.items.distinctBy(VodItem::sourceId).size },
+    }.values.map { items ->
+        val score = items.maxOf { relevance(keyword, hint, it) }
+        val isSeriesMatch = score == 2
+        val categories = items.map(VodItem::category).filter(String::isNotBlank)
+        val bonusContent = isSeriesMatch && categories.isNotEmpty() &&
+            categories.all(supplementalCategory::containsMatchIn)
+        val year = if (isSeriesMatch) items.first().yearOf()?.toIntOrNull() else null
+        RankedGroup(
+            group = SearchGroup(items.first().title, items),
+            relevance = score,
+            bonusContent = bonusContent,
+            seriesYear = year ?: Int.MAX_VALUE,
+            sourceCount = items.map(VodItem::sourceId).distinct().size,
         )
-    return outcome.copy(groups = groups)
+    }.sortedWith(
+        compareByDescending<RankedGroup> { it.relevance }
+            // A series query commonly matches several films with the same title prefix.
+            // Prefer the films in release order, not whichever installment has more mirrors.
+            .thenBy { it.bonusContent }
+            .thenBy { it.seriesYear }
+            .thenByDescending { it.sourceCount },
+    )
+    return outcome.copy(groups = ranked.map { it.group })
 }
+
+private data class RankedGroup(
+    val group: SearchGroup,
+    val relevance: Int,
+    val bonusContent: Boolean,
+    val seriesYear: Int,
+    val sourceCount: Int,
+)
 
 internal data class ManualSearchUpdate(
     val outcome: SearchOutcome,
