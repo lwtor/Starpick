@@ -107,6 +107,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.starpick.app.AppContainer
 import com.starpick.app.core.api.ResolvedStream
+import com.starpick.app.core.model.MatchAnchor
 import com.starpick.app.core.model.VodItem
 import com.starpick.app.core.model.WatchProgress
 import com.starpick.app.core.parser.PlaylistParser
@@ -156,9 +157,16 @@ fun PlayerSurface(
     /** 播放失败时切到下一个源（采集站换源经常能救回来）。 */
     onSwitchSource: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    doubanAnchor: MatchAnchor? = null,
 ) {
+    // 豆瓣资料可能比播放器晚到，写进度时读取最新值，不为补资料重启播放。
+    val latestDoubanAnchor by rememberUpdatedState(doubanAnchor)
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    // 换源/线路会重建播放器，但只有离开播放界面才恢复屏幕方向。
+    DisposableEffect(activity) {
+        onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
     val view = LocalView.current
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -225,7 +233,8 @@ fun PlayerSurface(
         return
     }
 
-    val player = remember(ready, reloadToken) {
+    // 两个源或线路可能返回同一 URL，但其进度记录和线路回退仍须使用各自的身份。
+    val player = remember(ready, reloadToken, item.key, groupIndex, safeEpisode) {
         // 用容器的带缓存数据源：上游仍是「浏览器 UA + 允许跨协议重定向」的 HttpDataSource
         // （采集站 CDN 普遍按 UA 拦请求、且经常 302 跳到 http），前面多一层磁盘缓存，
         // 同一集重复播放 / 拖回看过的位置不再重新下载。
@@ -427,6 +436,7 @@ fun PlayerSurface(
                         positionMs = lastPosition,
                         durationMs = lastDuration,
                         updatedAt = System.currentTimeMillis(),
+                        doubanAnchor = latestDoubanAnchor,
                     ),
                 )
             }
@@ -448,6 +458,7 @@ fun PlayerSurface(
                 positionMs = lastPosition,
                 durationMs = lastDuration,
                 updatedAt = System.currentTimeMillis(),
+                doubanAnchor = latestDoubanAnchor,
             )
             container.appScope.launch { container.store.saveProgress(record) }
             // 让「继续观看」拿到的是最后实际播放的源，而不是第一次打开详情时的那个。
@@ -455,7 +466,6 @@ fun PlayerSurface(
             container.appScope.launch(Dispatchers.Main.immediate) {
                 runCatching { player.release() }
             }
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 

@@ -46,13 +46,13 @@ class DownloadManager(private val container: AppContainer) {
         }
     }
 
-    /** 加入队列，已在队列/已完成的同一集不重复添加。 */
-    suspend fun enqueue(tasks: List<DownloadTask>) {
-        if (tasks.isEmpty()) return
+    /** 返回新入队的集数，已在队列或完成的同一集不重复添加。 */
+    suspend fun enqueue(tasks: List<DownloadTask>): Int {
+        if (tasks.isEmpty()) return 0
         val fresh = tasks.filter { task ->
             _jobs.value.none { it.key == task.key && it.status != DownloadTask.Status.FAILED }
         }
-        if (fresh.isEmpty()) return
+        if (fresh.isEmpty()) return 0
         val queued = fresh.map { it.copy(status = DownloadTask.Status.QUEUED) }
         container.store.saveDownloads(queued)
         // 先同步内存，别等 store 的 collect 回流——worker 可能已经来取任务了。
@@ -61,6 +61,7 @@ class DownloadManager(private val container: AppContainer) {
         _jobs.value = byKey.values.sortedByDescending { it.createdAt }
         queueLock.withLock { fresh.forEach { pending.addLast(it.key) } }
         ensureWorker()
+        return queued.size
     }
 
     fun cancel(key: String) {

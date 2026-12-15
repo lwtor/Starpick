@@ -115,9 +115,11 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
         } else {
             record.copy(key = historyKeyOf(record.title))
         }
+        val previous = snapshot.progress.firstOrNull { it.key == normalized.key }
+        val merged = normalized.withPreviousDoubanAnchor(previous)
         snapshot.copy(
             // 最新在前：UI 的「继续观看」直接取前面几条，不排序会拿到最旧的记录。
-            progress = (snapshot.progress.filterNot { it.key == normalized.key } + normalized)
+            progress = (snapshot.progress.filterNot { it.key == merged.key } + merged)
                 .sortedByDescending { it.updatedAt },
         )
     }
@@ -291,34 +293,6 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
         description = str("description"),
         playFrom = str("playFrom"),
         playUrl = str("playUrl"),
-    )
-
-    private fun WatchProgress.toJson(): JsonObject = buildJsonObject {
-        put("key", key)
-        put("title", title)
-        put("cover", cover)
-        put("sourceId", sourceId)
-        put("vodId", vodId)
-        put("groupIndex", JsonPrimitive(groupIndex))
-        put("episodeIndex", JsonPrimitive(episodeIndex))
-        put("episodeName", episodeName)
-        put("positionMs", JsonPrimitive(positionMs))
-        put("durationMs", JsonPrimitive(durationMs))
-        put("updatedAt", JsonPrimitive(updatedAt))
-    }
-
-    private fun JsonObject.toProgress(): WatchProgress = WatchProgress(
-        key = str("key"),
-        title = str("title"),
-        cover = str("cover"),
-        sourceId = str("sourceId"),
-        vodId = str("vodId"),
-        groupIndex = int("groupIndex"),
-        episodeIndex = int("episodeIndex"),
-        episodeName = str("episodeName"),
-        positionMs = long("positionMs"),
-        durationMs = long("durationMs"),
-        updatedAt = long("updatedAt"),
     )
 
     private fun DownloadTask.toJson(): JsonObject = buildJsonObject {

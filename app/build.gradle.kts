@@ -158,8 +158,11 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
 
-    // GitHub Release 应用内自升级（vendored 模块，见 updater/NOTICE）
-    implementation(project(":updater"))
+    // GitHub Release 应用内自升级（Maven Central）。
+    implementation(libs.cuculus.update)
+    implementation(libs.okhttp)
+    // SDK 带 coroutines-core，但不带 Android Dispatchers.Main 实现。
+    implementation(libs.kotlinx.coroutines.android)
 
     testImplementation("junit:junit:4.13.2")
 }

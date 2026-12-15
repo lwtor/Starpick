@@ -23,13 +23,15 @@ import com.starpick.app.core.search.SearchAggregator
 import com.starpick.app.platform.createHttpClient
 import com.starpick.app.platform.createOkHttpClient
 import com.starpick.app.platform.storage.StarpickStore
-import dev.veneranative.updater.InstallResult
-import dev.veneranative.updater.ReleaseAsset
-import dev.veneranative.updater.ReleaseVersionResolver
-import dev.veneranative.updater.UpdateCheck
-import dev.veneranative.updater.Updater
-import dev.veneranative.updater.UpdaterConfig
-import dev.veneranative.updater.UpdaterStrings
+import com.starpick.app.platform.update.ApkTransferRate
+import com.starpick.app.platform.update.StarpickReleaseCheck
+import dev.cuculus.update.InstallResult
+import dev.cuculus.update.ReleaseAsset
+import dev.cuculus.update.ReleaseVersionResolver
+import dev.cuculus.update.UpdateCheck
+import dev.cuculus.update.Updater
+import dev.cuculus.update.UpdaterConfig
+import dev.cuculus.update.UpdaterStrings
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -47,7 +49,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /**
- * 应用内更新的界面状态。自己维护而不是直接用库的 [dev.veneranative.updater.UpdateStatus]：
+ * 应用内更新的界面状态。自己维护而不是直接用库的 [dev.cuculus.update.UpdateStatus]：
  * 后者只有「有更新 / 已下载」两档，没有下载进度，也没法表达「检查中 / 失败原因」。
  */
 sealed interface UpdateUiState {
@@ -294,10 +296,10 @@ class AppContainer(context: Context) {
      * GitHub Release 应用内自升级。owner/repository 指向发布 APK 的公开仓库。
      *
      * versionCode 一律由 tag `vX.Y.Z` 折算（`major*1e6 + minor*1e3 + patch`），资产的固定名
-     * `Starpick.apk` 不参与版本判断。这样 api.github.com 被限流时，可以退回
-     * `releases/latest/download/Starpick.apk` 这条不需要配额的通道，两条路径算出的版本号一致。
+     * `Starpick.apk` 不参与版本判断。API 被限流时，网页跳转提供 tag，再下载该 tag 的固定名资产。
      */
-    val updater: Updater = Updater.create(
+    private val updateHttpClient = createOkHttpClient()
+    private val updater: Updater = Updater.create(
         context = context.applicationContext,
         config = UpdaterConfig(
             owner = "lwtor",
@@ -305,7 +307,6 @@ class AppContainer(context: Context) {
             fileProviderAuthority = "${context.applicationContext.packageName}.updater",
             scope = "self_update",
             versionResolver = ReleaseVersionResolver.TagScheme(),
-            fallbackAssetName = "Starpick.apk",
             strings = UpdaterStrings(
                 channelName = "应用更新",
                 channelDescription = "显示新版本 APK 的下载进度",
@@ -313,8 +314,9 @@ class AppContainer(context: Context) {
                 progressFormat = "已下载 %d%%",
             ),
         ),
-        httpClient = createOkHttpClient(),
+        httpClient = updateHttpClient,
     )
+    private val releaseCheck = StarpickReleaseCheck(updater::check, updateHttpClient)
 
     /** 进程内记住已下载的包，避免每次进设置页都重新下一遍。 */
     private var downloadedApk: Pair<Long, File>? = null
@@ -335,7 +337,7 @@ class AppContainer(context: Context) {
      * 所以「浏览器下载」在任何状态下都能给出一个能用的链接。
      */
     val browserDownloadUrl: String
-        get() = latestAsset?.downloadUrl ?: LATEST_APK_URL
+        get() = latestAsset?.downloadUrl ?: StarpickReleaseCheck.LATEST_APK_URL
 
     private val _update = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
 
@@ -353,7 +355,7 @@ class AppContainer(context: Context) {
         appScope.launch {
             _update.value = UpdateUiState.Checking
             try {
-                when (val check = updater.check(BuildConfig.VERSION_CODE.toLong())) {
+                when (val check = releaseCheck.check(BuildConfig.VERSION_CODE.toLong())) {
                     is UpdateCheck.Available -> {
                         latestAsset = check.asset
                         val cached = downloadedApk
@@ -431,7 +433,7 @@ class AppContainer(context: Context) {
     @Volatile
     private var downloadToken = 0
 
-    /** 下载更新包。库内多连接分段下载，进度按时间节流回调（约 300ms 一次）。 */
+    /** 下载更新包。SDK 上报字节进度，UI 自行估算传输速度。 */
     fun downloadUpdate(versionCode: Long, asset: ReleaseAsset) {
         if (_update.value is UpdateUiState.Downloading) return
         lastAttempt = versionCode to asset
@@ -447,13 +449,14 @@ class AppContainer(context: Context) {
                 totalBytes = asset.sizeBytes.takeIf { it > 0 },
             )
             try {
+                val rate = ApkTransferRate()
                 val file = updater.download(asset) { progress ->
                     if (token != downloadToken) return@download
                     _update.value = UpdateUiState.Downloading(
                         fraction = progress.fraction,
                         bytes = progress.bytesDownloaded,
                         totalBytes = progress.totalBytes,
-                        bytesPerSecond = progress.bytesPerSecond,
+                        bytesPerSecond = rate.sample(progress.bytesDownloaded),
                     )
                 }
                 if (token != downloadToken) return@launch
@@ -473,7 +476,7 @@ class AppContainer(context: Context) {
     /**
      * 取消正在进行的下载。
      *
-     * 已经下好的分段文件留在本地不删：用户过一会儿再点「下载」时是续传，不是从 0 开始。
+     * 断点的保留与续传由 SDK 决定；多段并发下载被取消时可能需要从头下载。
      * 这里只置取消标记，不把 job 置空 —— 下一次 [downloadUpdate] 要先 join 它，确认写完再开。
      */
     fun cancelDownload() {
@@ -483,7 +486,7 @@ class AppContainer(context: Context) {
         _update.value = lastAvailable ?: UpdateUiState.Idle
     }
 
-    /** 下载失败后的「重试」：续传上次的分段文件，省掉重复的检查与已下载的部分。 */
+    /** 下载失败后直接重试同一资产，无需重复检查版本；由 SDK 决定能否续传。 */
     fun retryDownload() {
         val attempt = lastAttempt
         if (attempt == null) checkUpdate() else downloadUpdate(attempt.first, attempt.second)
@@ -508,10 +511,6 @@ class AppContainer(context: Context) {
     }
 
     private companion object {
-        /** 与 [UpdaterConfig] 里的 owner / repository / fallbackAssetName 保持一致。 */
-        const val LATEST_APK_URL =
-            "https://github.com/lwtor/Starpick/releases/latest/download/Starpick.apk"
-
         const val MB = 1024L * 1024
 
         /**

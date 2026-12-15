@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Starpick"
-include(":app", ":updater")
+include(":app")

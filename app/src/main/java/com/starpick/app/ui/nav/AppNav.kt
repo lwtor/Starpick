@@ -171,6 +171,7 @@ fun StarpickNav(container: AppContainer) {
             initialPlay = current.initialPlay,
             enrichAnchor = current.enrichAnchor,
             onBack = pop,
+            onOpenDownloads = { stack.add(Screen.Downloads) },
             onRematch = { anchor ->
                 // 重新匹配：带同一锚点压一个新的详情页，重新在后台全源里择优。
                 // 用占位组起步，返回可回到原详情。
@@ -229,7 +230,7 @@ fun StarpickNav(container: AppContainer) {
                                     Screen.Detail(
                                         group = SearchGroup(item.title, listOf(item)),
                                         initialPlay = record,
-                                        enrichAnchor = MatchAnchor(title = item.title, year = item.year),
+                                        enrichAnchor = record.resumeAnchor(item),
                                     ),
                                 )
                             },
@@ -254,7 +255,7 @@ fun StarpickNav(container: AppContainer) {
                                     Screen.Detail(
                                         group = SearchGroup(item.title, listOf(item)),
                                         initialPlay = record,
-                                        enrichAnchor = MatchAnchor(title = item.title, year = item.year),
+                                        enrichAnchor = record.resumeAnchor(item),
                                     ),
                                 )
                             },

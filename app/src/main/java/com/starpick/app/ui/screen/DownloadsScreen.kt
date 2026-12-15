@@ -43,7 +43,7 @@ import com.starpick.app.ui.theme.Ink
 /**
  * 离线下载管理：列出所有下载任务，显示进度，支持取消 / 重试 / 清除已完成。
  *
- * 只展示任务状态，不在这里发起"选集"——下载入口在详情页选集区，避免一个功能两个入口。
+ * 只展示任务状态，不在这里发起"选集"——下载入口在影视详情页，避免一个功能两个入口。
  */
 @Composable
 fun DownloadsScreen(container: AppContainer, onBack: () -> Unit) {
@@ -64,7 +64,7 @@ fun DownloadsScreen(container: AppContainer, onBack: () -> Unit) {
         if (jobs.isEmpty()) {
             EmptyState(
                 title = "还没有离线下载",
-                description = "进入影视详情，在选集里点「缓存」即可离线观看",
+                description = "进入影视详情，点「离线下载」选择要下载的集",
                 actionLabel = "返回",
                 onAction = onBack,
             )
@@ -104,7 +104,7 @@ private fun DownloadRow(task: DownloadTask, container: AppContainer) {
     val (statusText, statusColor) = when (task.status) {
         DownloadTask.Status.QUEUED -> "排队中" to Ink.Text2
         DownloadTask.Status.DOWNLOADING -> "下载中 ${task.done}/${task.total}" to Accent.Brand
-        DownloadTask.Status.DONE -> "已完成 · 可离线观看" to Accent.Online
+        DownloadTask.Status.DONE -> "已完成" to Accent.Online
         DownloadTask.Status.FAILED -> "失败：${task.error}" to Accent.New
     }
     val fraction = if (task.total > 0) task.done.toFloat() / task.total else 0f

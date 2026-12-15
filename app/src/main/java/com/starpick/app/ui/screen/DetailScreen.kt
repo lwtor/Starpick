@@ -1,6 +1,7 @@
 package com.starpick.app.ui.screen
 
 import android.content.res.Configuration
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -31,13 +32,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,6 +68,7 @@ import com.starpick.app.core.model.VodItem
 import com.starpick.app.core.model.WatchProgress
 import com.starpick.app.core.model.historyKeyOf
 import com.starpick.app.core.parser.PlaylistParser
+import com.starpick.app.core.model.EpisodeDownloadSelection
 import com.starpick.app.core.search.SearchOutcome
 import com.starpick.app.core.search.pickGroup
 import com.starpick.app.core.search.match.MatchTrace
@@ -82,6 +81,7 @@ import com.starpick.app.ui.component.PrimaryButton
 import com.starpick.app.ui.component.SectionHeader
 import com.starpick.app.ui.theme.Accent
 import com.starpick.app.ui.theme.Ink
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
@@ -124,10 +124,12 @@ fun DetailScreen(
      */
     enrichAnchor: MatchAnchor? = null,
     onBack: () -> Unit,
+    onOpenDownloads: () -> Unit,
     /** 串片纠错：用同一锚点重新在全源里择优。 */
     onRematch: (MatchAnchor) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val sources by container.store.sources.collectAsState()
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -155,8 +157,9 @@ fun DetailScreen(
     var favorite by remember(group) { mutableStateOf(false) }
     var resumeRecord by remember(group) { mutableStateOf<WatchProgress?>(null) }
     var lineIndex by remember(group) { mutableStateOf(0) }
+    var browsedLine by remember(group) { mutableStateOf<Pair<String, Int>?>(null) }
     var expanded by remember(group) { mutableStateOf(false) }
-    var showDownloadDialog by remember(group) { mutableStateOf(false) }
+    var downloadSelection by remember(group) { mutableStateOf<EpisodeDownloadSelection?>(null) }
     var douban by remember(group) { mutableStateOf<DoubanDetail?>(null) }
     var doubanLoading by remember(group) { mutableStateOf(true) }
     // 是否仍在后台找源：只有豆瓣条目起步（占位组）时为真，补到真实源或确认找不到后清零。
@@ -187,6 +190,16 @@ fun DetailScreen(
     // 查询词优先取锚点标题：那是豆瓣自己的片名，用它查到的年份才是这部片的年份。
     val doubanLookup = enrichAnchor?.title ?: group.title
     val doubanId = enrichAnchor?.doubanId.orEmpty()
+    // 保留明确的豆瓣入口；视频源入口成功查到豆瓣资料时也记录其真实 id。
+    val historyDoubanAnchor = enrichAnchor?.takeIf { it.doubanId.isNotBlank() }
+        ?: douban?.takeIf { it.id.isNotBlank() }?.let { detail ->
+            MatchAnchor(
+                title = detail.title.ifBlank { group.title },
+                year = detail.year,
+                doubanId = detail.id,
+                cover = detail.cover,
+            )
+        }
     val doubanGate = remember(group, doubanLookup, doubanId) { CompletableDeferred<DoubanDetail?>() }
     LaunchedEffect(doubanLookup, doubanId) {
         doubanLoading = true
@@ -240,17 +253,14 @@ fun DetailScreen(
             .distinctBy { it.key }
         if (found.isEmpty()) return
         val current = items
-        if (current.any { it.sourceId.isNotBlank() } && found.size <= current.size) return
-        items = found
-        // selected / resolved 必须始终指向 items 里的某一条，否则视频源胶囊一条都不亮。
-        // 从「继续观看」进入时 playing 已有值，旧逻辑跳过修正，selected 仍停在占位项上，
-        // 而占位项的 key 已被真实源替换，item.key == selected.key 对任何胶囊都不成立。
-        // 优先对齐正在播放的源，其次保留原选中，最后退回第一条；这里只改选中态，不打断播放。
-        val keep = found.firstOrNull { it.key == playing?.item?.key }
-            ?: found.firstOrNull { it.key == selected.key }
-            ?: found.first()
+        val visible = (found + current.filter { it.sourceId.isNotBlank() }).distinctBy { it.key }
+        if (current.any { it.sourceId.isNotBlank() } && visible.size <= current.size) return
+        items = visible
+        // 补源不清除正在浏览或播放的条目，也不把浏览面板跳回正在播放的源。
+        val keep = visible.firstOrNull { it.key == selected.key }
+            ?: visible.firstOrNull { it.key == playing?.item?.key }
+            ?: visible.first()
         if (keep != selected) selected = keep
-        if (keep != resolved) resolved = keep
     }
 
     // 后台按锚点补齐视频源。两种情况走这里：入口是豆瓣条目（占位组），或入口只有一条历史记录。
@@ -377,8 +387,9 @@ fun DetailScreen(
 
     // 搜索结果里有些源不给播放串，换源或取详情时补一次。
     LaunchedEffect(selected, sources) {
+        val requested = selected
         runCatching {
-            var base = selected
+            var base = requested
             if (base.playUrl.isBlank()) {
                 val site = sources.firstOrNull { it.id == base.sourceId }
                 if (site != null) {
@@ -387,13 +398,15 @@ fun DetailScreen(
                     } ?: base
                 }
             }
+            val record = container.store.progressFor(base.historyKey)
+            val isFavorite = container.store.isFavorite(base.key)
+            if (requested != selected) return@LaunchedEffect
             resolved = base
             // 从「继续观看」直接进播放时，若条目需要补详情，同步把播放器换成补全后的源。
             val nowPlaying = playing
             if (nowPlaying != null && nowPlaying.item.key == base.key && nowPlaying.item.playUrl != base.playUrl) {
                 playing = nowPlaying.copy(item = base)
             }
-            val record = container.store.progressFor(base.historyKey)
             resumeRecord = record
             val lines = PlaylistParser.parse(base.playFrom, base.playUrl)
             val preferred = PlaylistParser.preferredGroupIndex(lines)
@@ -402,16 +415,19 @@ fun DetailScreen(
             val recorded = record
                 ?.takeIf { it.sourceId == base.sourceId && it.vodId == base.vodId }
                 ?.groupIndex
-            lineIndex = (recorded ?: preferred).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-            favorite = container.store.isFavorite(base.key)
+            val activeLine = playing?.takeIf { it.item.key == base.key }?.groupIndex
+            val explicitLine = browsedLine?.takeIf { it.first == base.key }?.second
+            lineIndex = (explicitLine ?: activeLine ?: recorded ?: preferred).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+            favorite = isFavorite
         }
     }
 
-    val playGroups = remember(resolved) {
-        PlaylistParser.parse(resolved.playFrom, resolved.playUrl)
+    val playGroups = remember(resolved, selected.key) {
+        if (resolved.key == selected.key) PlaylistParser.parse(resolved.playFrom, resolved.playUrl)
+        else emptyList()
     }
     // lineIndex 由异步补源 / 换源写入，可能与当前 resolved 的线路数不一致；
-    // 渲染与取集统一收敛，保证「有线路时恰好一条高亮」，也不会因越界出现空选集。
+    // 浏览线路单独维护；高亮由正在播放的源、线路、集号共同决定。
     val safeLineIndex = lineIndex.coerceIn(0, (playGroups.size - 1).coerceAtLeast(0))
     val episodes = playGroups.getOrNull(safeLineIndex)?.episodes.orEmpty()
 
@@ -422,7 +438,12 @@ fun DetailScreen(
      * 播放器只剩「播放地址无效」。
      */
     fun startFromRecord(record: WatchProgress) {
-        val groupIndex = record.groupIndex.coerceIn(0, (playGroups.size - 1).coerceAtLeast(0))
+        if (playGroups.isEmpty()) return
+        val groupIndex = if (record.sourceId == resolved.sourceId && record.vodId == resolved.vodId) {
+            record.groupIndex.coerceIn(0, playGroups.lastIndex)
+        } else {
+            safeLineIndex
+        }
         val count = playGroups.getOrNull(groupIndex)?.episodes?.size ?: 0
         val episodeIndex = record.episodeIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
         lineIndex = groupIndex
@@ -440,7 +461,7 @@ fun DetailScreen(
                         runCatching { container.api.detail(it, target.item.vodId) }.getOrNull()
                     }
                 }
-                if (fresh != null) {
+                if (fresh != null && playing == target) {
                     items = items.map { if (it.key == fresh.key) fresh else it }
                     if (selected.key == fresh.key) {
                         selected = fresh
@@ -465,7 +486,8 @@ fun DetailScreen(
             selected = next
             resolved = next
             val lines = PlaylistParser.parse(next.playFrom, next.playUrl)
-            playing = PlayTarget(next, PlaylistParser.preferredGroupIndex(lines), 0)
+            lineIndex = PlaylistParser.preferredGroupIndex(lines)
+            playing = PlayTarget(next, lineIndex, 0)
         }
     }
 
@@ -501,10 +523,23 @@ fun DetailScreen(
                             item = target.item,
                             groupIndex = target.groupIndex,
                             episodeIndex = target.episodeIndex,
+                            doubanAnchor = historyDoubanAnchor,
                             // 换线路保留当前集号：同一条片的不同线路集数基本一致，
                             // 退回第 1 集反而丢进度（播放器内部会按新线路集数收敛）。
-                            onGroupChange = { g -> playing = playing?.copy(groupIndex = g) },
-                            onEpisodeChange = { e -> playing = playing?.copy(episodeIndex = e) },
+                            onGroupChange = { g ->
+                                playing?.takeIf { it.item.key == target.item.key }?.let { active ->
+                                    if (active.item.key == selected.key) {
+                                        browsedLine = null
+                                        lineIndex = g
+                                    }
+                                    playing = active.copy(groupIndex = g)
+                                }
+                            },
+                            onEpisodeChange = { e ->
+                                playing?.takeIf { it.item.key == target.item.key }?.let {
+                                    playing = it.copy(episodeIndex = e)
+                                }
+                            },
                             onExit = onBack,
                             onRefreshSource = refreshSource,
                             onSwitchSource = switchSource,
@@ -523,7 +558,7 @@ fun DetailScreen(
                             if (record != null) {
                                 startFromRecord(record)
                             } else if (episodes.isNotEmpty()) {
-                                playing = PlayTarget(resolved, lineIndex, 0)
+                                playing = PlayTarget(resolved, safeLineIndex, 0)
                             }
                         },
                     )
@@ -538,7 +573,8 @@ fun DetailScreen(
                 contentPadding = PaddingValues(bottom = 28.dp),
             ) {
                 // 播放中补一条紧凑片名条，方便边看边确认当前集。
-                if (playing != null) {
+                val activeTarget = playing
+                if (activeTarget != null) {
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
@@ -552,11 +588,14 @@ fun DetailScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val playTarget = playing
-                                val epName = if (playTarget != null) {
-                                    playGroups.getOrNull(playTarget.groupIndex)?.episodes
-                                        ?.getOrNull(playTarget.episodeIndex)?.name
-                                } else null
+                                // 浏览其他源不应改变「正在播放」所显示的集名。
+                                val epName = remember(activeTarget) {
+                                    val lineEpisodes = PlaylistParser
+                                        .parse(activeTarget.item.playFrom, activeTarget.item.playUrl)
+                                        .getOrNull(activeTarget.groupIndex)?.episodes.orEmpty()
+                                    activeTarget.episodeOn(activeTarget.item.key, activeTarget.groupIndex, lineEpisodes.size)
+                                        ?.let { lineEpisodes[it].name }
+                                }
                                 if (!epName.isNullOrBlank()) {
                                     Text(
                                         text = "正在播放 · $epName",
@@ -605,12 +644,36 @@ fun DetailScreen(
                                     if (record != null) {
                                         startFromRecord(record)
                                     } else if (episodes.isNotEmpty()) {
-                                        playing = PlayTarget(resolved, lineIndex, 0)
+                                        playing = PlayTarget(resolved, safeLineIndex, 0)
                                     }
                                 },
                             )
                         }
                     }
+                }
+
+                item {
+                    DetailDownloadActions(
+                        onDownload = {
+                            // 异步切源时不把刚切走的源交给下载对话框。
+                            val line = playGroups.getOrNull(safeLineIndex)
+                            val target = if (resolved.key == selected.key && line != null) {
+                                EpisodeDownloadSelection.create(resolved, safeLineIndex, line)
+                            } else {
+                                null
+                            }
+                            when {
+                                target == null -> Toast.makeText(
+                                    context, "当前线路暂无播放地址，请等待加载或换一条线路", Toast.LENGTH_SHORT,
+                                ).show()
+                                !target.hasDownloadableEpisodes -> Toast.makeText(
+                                    context, "当前线路没有可下载的直链，请换一条线路", Toast.LENGTH_SHORT,
+                                ).show()
+                                else -> downloadSelection = target
+                            }
+                        },
+                        onOpenDownloads = onOpenDownloads,
+                    )
                 }
 
                 // ── 底部：视频源及源相关信息。
@@ -669,13 +732,15 @@ fun DetailScreen(
                                 LineChip(
                                     // 同一部片在一个源里可能有粤语 / 国语 / 英文多条，
                                     // 只显示源名会变成三个一模一样的按钮，用户没法选。
-                                    text = MediaTag.of(item.title)
+                                    text = (MediaTag.of(item.title)
                                         ?.let { "${item.sourceName} · $it" }
-                                        ?: item.sourceName,
-                                    selected = item.key == selected.key,
+                                        ?: item.sourceName) +
+                                        if (item.key == selected.key && item.key != playing?.item?.key) " · 浏览中" else "",
+                                    selected = item.key == playing?.item?.key,
                                     onClick = {
                                         // 点源只做「选中」：更新线路 / 选集列表，不打断当前播放。
                                         // 真正切源发生在点某一集时，避免误碰一次源就把正在看的进度丢掉。
+                                        if (selected.key != item.key) browsedLine = null
                                         selected = item
                                     },
                                 )
@@ -723,7 +788,7 @@ fun DetailScreen(
                     }
                 }
 
-                if (playGroups.size > 1) {
+                if (playGroups.isNotEmpty()) {
                     item { SectionHeader(title = "线路", trailing = "${playGroups.size} 条") }
                     item {
                         Row(
@@ -733,11 +798,14 @@ fun DetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             playGroups.forEachIndexed { index, playGroup ->
+                                val activeLine = playing?.isLine(resolved.key, index) == true
                                 LineChip(
-                                    text = playGroup.from,
-                                    selected = index == safeLineIndex,
+                                    text = playGroup.from +
+                                        if (index == safeLineIndex && !activeLine) " · 浏览中" else "",
+                                    selected = activeLine,
                                     onClick = {
                                         // 线路同视频源：只切换选集列表，点集才切播放地址。
+                                        browsedLine = resolved.key to index
                                         lineIndex = index
                                     },
                                 )
@@ -749,8 +817,7 @@ fun DetailScreen(
                 item {
                     SectionHeader(
                         title = "选集",
-                        trailing = if (episodes.isEmpty()) null else "缓存 · 共 ${episodes.size} 集",
-                        onTrailingClick = if (episodes.isEmpty()) null else ({ showDownloadDialog = true }),
+                        trailing = if (episodes.isEmpty()) null else "共 ${episodes.size} 集",
                     )
                 }
                 item {
@@ -762,18 +829,7 @@ fun DetailScreen(
                             modifier = Modifier.padding(horizontal = 20.dp),
                         )
                     } else {
-                        val record = resumeRecord
-                        val active = playing
-                        val activeEpisode = when {
-                            active != null && active.item.key == resolved.key && active.groupIndex == safeLineIndex ->
-                                active.episodeIndex
-                            // 历史进度必须属于当前源：切到别的源时线路下标常相同，
-                            // 不校验 sourceId/vodId 会把旧集号亮到每个源上（多个黄框）。
-                            record != null && record.sourceId == resolved.sourceId &&
-                                record.vodId == resolved.vodId && record.groupIndex == safeLineIndex ->
-                                record.episodeIndex
-                            else -> -1
-                        }
+                        val activeEpisode = playing?.episodeOn(resolved.key, safeLineIndex, episodes.size)
                         FlowPosterGrid(
                             columns = 5,
                             itemCount = episodes.size,
@@ -825,104 +881,32 @@ fun DetailScreen(
             }
         }
 
-        if (showDownloadDialog) {
+        downloadSelection?.let { selection ->
             DownloadEpisodesDialog(
-                title = resolved.title,
-                episodes = episodes,
-                onDismiss = { showDownloadDialog = false },
+                selection = selection,
+                onDismiss = { downloadSelection = null },
                 onConfirm = { picked ->
-                    showDownloadDialog = false
-                    val now = System.currentTimeMillis()
-                    val tasks = picked.map { index ->
-                        val ep = episodes[index]
-                        com.starpick.app.core.model.DownloadTask(
-                            key = com.starpick.app.core.model.DownloadTask.keyOf(
-                                resolved.sourceId, resolved.vodId, safeLineIndex, index,
-                            ),
-                            title = resolved.title,
-                            cover = resolved.cover,
-                            sourceId = resolved.sourceId,
-                            vodId = resolved.vodId,
-                            lineIndex = safeLineIndex,
-                            episodeIndex = index,
-                            episodeName = ep.name,
-                            url = ep.url,
-                            status = com.starpick.app.core.model.DownloadTask.Status.QUEUED,
-                            createdAt = now,
-                        )
+                    downloadSelection = null
+                    val tasks = selection.tasksFor(picked, System.currentTimeMillis())
+                    scope.launch {
+                        try {
+                            val count = container.downloadManager.enqueue(tasks)
+                            val message = when {
+                                count == 0 -> "选中的集已在下载列表中"
+                                count < tasks.size -> "已加入 $count 集，其余已在下载列表中"
+                                else -> "已加入下载队列 · $count 集"
+                            }
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "未能确认加入下载队列，请到下载管理查看", Toast.LENGTH_SHORT).show()
+                        }
                     }
-                    scope.launch { container.downloadManager.enqueue(tasks) }
                 },
             )
         }
     }
-}
-
-/**
- * 选集下载对话框：多选要缓存的集，确认后入下载队列。
- *
- * 只列当前线路（selected line）的集数——线路切换后下载的是同一集不同线路，
- * 用 keyOf 里的 lineIndex 区分，互不覆盖。
- */
-@Composable
-private fun DownloadEpisodesDialog(
-    title: String,
-    episodes: List<com.starpick.app.core.model.Episode>,
-    onDismiss: () -> Unit,
-    onConfirm: (List<Int>) -> Unit,
-) {
-    var picked by remember { mutableStateOf(setOf<Int>()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("缓存《${title.take(20)}》", color = Ink.Text1) },
-        text = {
-            Column {
-                Text(
-                    "选择要离线观看的集数（${episodes.size} 集）",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Ink.Text2,
-                )
-                Spacer(Modifier.height(8.dp))
-                androidx.compose.foundation.lazy.LazyColumn(
-                    modifier = Modifier.height(280.dp),
-                ) {
-                    items(episodes.size) { index ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    picked = if (index in picked) picked - index else picked + index
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = index in picked,
-                                onCheckedChange = { checked ->
-                                    picked = if (checked) picked + index else picked - index
-                                },
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                episodes[index].name.ifBlank { "第 ${index + 1} 集" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Ink.Text1,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { if (picked.isNotEmpty()) onConfirm(picked.sorted()) },
-                enabled = picked.isNotEmpty(),
-            ) { Text("下载 ${picked.size} 集") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
 }
 
 /** 顶部封面态：豆瓣海报铺底 + 渐变 + 片名/评分元信息 + 中央播放键。 */
@@ -1174,10 +1158,3 @@ private fun BackRow(title: String, onBack: () -> Unit) {
         Text(text = title, style = MaterialTheme.typography.titleMedium, color = Ink.Text1, maxLines = 1)
     }
 }
-
-/** 当前播放目标：同一页面内切换详情/播放器时不需要动导航栈。 */
-private data class PlayTarget(
-    val item: VodItem,
-    val groupIndex: Int,
-    val episodeIndex: Int,
-)

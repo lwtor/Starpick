@@ -61,7 +61,7 @@ import com.starpick.app.ui.component.formatCacheSize
 import com.starpick.app.ui.component.settingsCard
 import com.starpick.app.ui.theme.Accent
 import com.starpick.app.ui.theme.Ink
-import dev.veneranative.updater.InstallResult
+import dev.cuculus.update.InstallResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

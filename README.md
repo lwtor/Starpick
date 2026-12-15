@@ -20,7 +20,7 @@ Android 影视收藏与续播客户端。无自建服务端，直连用户自行
 | `core/` | 纯 Kotlin、零 `android.*` 依赖：模型、CMS 协议与宽松 JSON 解析、选集解析、并发聚合、Repository 契约 |
 | `platform/` | Ktor engine、JSON 文件存储、Media3、手动 DI 容器 |
 | `ui/` | Compose 页面与极简状态导航 |
-| `updater/` | GitHub Release 应用内自升级，vendor 自 [github-updater-android](https://github.com/lwtor/github-updater-android)（Apache-2.0，见 `updater/NOTICE`） |
+| Cuculus Update | GitHub Release 应用内自升级，通过 Maven Central 引入 [cuculus-update](https://github.com/lwtor/cuculus-update) |
 
 前期刻意不建 KMP 多 target、不写 `expect/actual`、不引入桌面依赖；`core/` 保持纯 Kotlin，将来可整体搬进 `commonMain`。同样为控制范围，未引入 Room、Navigation、Hilt/Koin。
 
@@ -44,7 +44,7 @@ ANDROID_HOME="$HOME/Library/Android/sdk" \
 
 ## 发布与自升级
 
-更新器以 GitHub 正式 Release 的版本 tag（例如 v0.9.51）判定更新。发布 APK 必须使用星匣正式签名，并保留固定名 Starpick.apk 供回退路径使用。构建、校验和发布见 [发布文档](docs/release.md)。
+Cuculus Update 通过 GitHub 正式 Release 的版本 tag（例如 v0.9.51）判定更新。发布 APK 必须使用星匣正式签名，并保留固定名 Starpick.apk 供回退路径使用。构建、校验和发布见 [发布文档](docs/release.md)。
 
 ## 说明
 

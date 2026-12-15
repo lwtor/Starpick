@@ -192,4 +192,22 @@ data class WatchProgress(
     val positionMs: Long,
     val durationMs: Long,
     val updatedAt: Long,
-)
+    /** 播放时已识别的豆瓣条目；旧记录和确实找不到豆瓣资料的记录为空。 */
+    val doubanAnchor: MatchAnchor? = null,
+) {
+    /** 续播沿用原豆瓣 id；旧记录仍可用缓存的源和片名进入详情。 */
+    fun resumeAnchor(item: VodItem): MatchAnchor =
+        doubanAnchor?.takeIf { it.doubanId.isNotBlank() }
+            ?: MatchAnchor(title = item.title, year = item.year)
+
+    /** 暂时查不到豆瓣时，不清掉同一条源记录已知的 id，也不把 id 猜给其他影片。 */
+    fun withPreviousDoubanAnchor(previous: WatchProgress?): WatchProgress {
+        val known = previous?.takeIf {
+            sourceId.isNotBlank() && vodId.isNotBlank() &&
+                it.sourceId == sourceId && it.vodId == vodId
+        }?.doubanAnchor?.takeIf { it.doubanId.isNotBlank() }
+        return if (known != null && doubanAnchor?.doubanId.isNullOrBlank()) {
+            copy(doubanAnchor = known)
+        } else this
+    }
+}
