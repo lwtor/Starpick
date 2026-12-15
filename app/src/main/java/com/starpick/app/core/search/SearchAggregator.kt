@@ -2,6 +2,7 @@ package com.starpick.app.core.search
 
 import com.starpick.app.core.api.CmsV10Api
 import com.starpick.app.core.api.CmsPage
+import com.starpick.app.core.model.DoubanSubject
 import com.starpick.app.core.model.SearchGroup
 import com.starpick.app.core.model.SourceSite
 import com.starpick.app.core.model.VodItem
@@ -70,6 +71,13 @@ class SearchAggregator(private val api: CmsV10Api) {
         keyword: String,
         page: Int = 1,
     ): SearchOutcome = toOutcome(search(sites, keyword, page))
+
+    internal fun manual(
+        sites: List<SourceSite>,
+        keyword: String,
+        metadata: suspend () -> List<DoubanSubject>,
+    ): Flow<ManualSearchUpdate> =
+        manualSourceSearch(sites, keyword, metadata) { targets, word -> search(targets, word) }
 
     /**
      * 带写法规避的搜索：先用原词搜，落空时再并发补搜词形变体。

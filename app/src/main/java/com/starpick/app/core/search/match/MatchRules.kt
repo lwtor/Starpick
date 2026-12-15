@@ -24,6 +24,8 @@ private val DERIVATIVE_TAG = Regex(
     RegexOption.IGNORE_CASE,
 )
 
+internal fun hasDerivativeTag(title: String): Boolean = DERIVATIVE_TAG.containsMatchIn(title)
+
 /**
  * 衍生内容排除。
  *
@@ -39,9 +41,9 @@ object DerivativeRule : MatchRule {
     override val name = "衍生内容排除"
 
     override fun evaluate(ctx: MatchContext): Verdict {
-        val hit = DERIVATIVE_TAG.containsMatchIn(ctx.itemTitle)
+        val hit = hasDerivativeTag(ctx.itemTitle)
         if (!hit) return Verdict.Pass
-        if (DERIVATIVE_TAG.containsMatchIn(ctx.anchorTitle)) return Verdict.Pass
+        if (hasDerivativeTag(ctx.anchorTitle)) return Verdict.Pass
         return Verdict.Reject("候选是解说/预告等衍生内容")
     }
 }

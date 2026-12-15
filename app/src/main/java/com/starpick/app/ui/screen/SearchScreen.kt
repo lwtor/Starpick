@@ -60,13 +60,18 @@ import com.starpick.app.core.model.DoubanSubject
 import com.starpick.app.core.model.MatchAnchor
 import com.starpick.app.core.model.SearchGroup
 import com.starpick.app.core.search.SearchOutcome
+import com.starpick.app.core.search.rankManualSearch
 import com.starpick.app.ui.component.EmptyState
 import com.starpick.app.ui.component.SearchBar
 import com.starpick.app.ui.component.SectionHeader
 import com.starpick.app.ui.component.VodCover
 import com.starpick.app.ui.theme.Accent
 import com.starpick.app.ui.theme.Ink
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -101,6 +106,16 @@ class SearchUiState {
     var sourceOutcome by mutableStateOf<SearchOutcome?>(null)
     var sourceLoading by mutableStateOf(false)
     var sourceLoadingMore by mutableStateOf(false)
+    internal var generation = 0
+    internal var searchJob: Job? = null
+    internal var pagingJob: Job? = null
+
+    internal fun restartSearch(): Int {
+        generation++
+        searchJob?.cancel()
+        pagingJob?.cancel()
+        return generation
+    }
     /** 当前已加载到的页码；下一页返回空才停止翻。 */
     var sourcePage by mutableIntStateOf(1)
     var sourceHasMore by mutableStateOf(false)
@@ -122,6 +137,7 @@ class SearchUiState {
     val hasSearch: Boolean get() = query.isNotEmpty() || keyword.isNotEmpty() || hasResult
 
     fun clearSearch() {
+        restartSearch()
         query = ""
         keyword = ""
         tab = SearchTab.All
@@ -185,10 +201,13 @@ fun SearchScreen(
         focusManager.clearFocus()
         keyboard?.hide()
         val keyword = raw.trim()
-        if (keyword.isEmpty() || state.loading) return
+        if (keyword.isEmpty()) return
+        val generation = state.restartSearch()
+        state.sourceLoadingMore = false
         state.query = keyword
         state.keyword = keyword
         state.refreshing = isRefresh
+        val previousOutcome = state.sourceOutcome
         // 新搜索从第 1 页重来；下拉刷新保留在当前 tab 的滚动位置。
         state.sourcePage = 1
         state.sourceHasMore = false
@@ -200,29 +219,39 @@ fun SearchScreen(
         }
         state.doubanLoading = true
         state.sourceLoading = true
-        scope.launch {
-            try {
-                container.store.addSearchHistory(keyword)
-            } catch (_: Exception) {
-                // 历史写失败不影响搜索本身。
-            }
+        state.searchJob = scope.launch {
             launch {
                 try {
-                    state.doubanResults = withContext(Dispatchers.IO) {
-                        container.douban.search(keyword)
-                    }
-                } finally {
-                    state.doubanLoading = false
+                    container.store.addSearchHistory(keyword)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // 历史写失败不影响搜索本身。
                 }
             }
+            val metadata = async(Dispatchers.IO) { container.douban.search(keyword) }
             launch {
                 try {
-                    val result = withContext(Dispatchers.IO) {
-                        container.aggregator.groupedWithVariants(enabledSources, keyword, 1)
-                    }
-                    state.sourceOutcome = result
-                    state.sourceHasMore = result.items.isNotEmpty()
+                    val results = metadata.await()
+                    if (state.generation == generation) state.doubanResults = results
                 } finally {
+                    if (state.generation == generation) state.doubanLoading = false
+                }
+            }
+            try {
+                container.aggregator.manual(enabledSources, keyword) { metadata.await() }
+                    .flowOn(Dispatchers.IO)
+                    .collect { update ->
+                        if (state.generation == generation) {
+                            // 原词结果先出现，补搜只增量更新，不清空首屏。
+                            if (update.outcome.items.isNotEmpty()) state.sourceOutcome = update.outcome
+                            else if (!isRefresh) state.sourceOutcome = null
+                            state.sourceHasMore = update.canPageOriginal
+                        }
+                    }
+            } finally {
+                if (state.generation == generation) {
+                    if (isRefresh && state.sourceOutcome === previousOutcome) state.sourceOutcome = null
                     state.sourceLoading = false
                     state.refreshing = false
                 }
@@ -236,19 +265,22 @@ fun SearchScreen(
             state.sourceHasMore && !state.sourceLoadingMore && !state.sourceLoading
         ) {
             state.sourceLoadingMore = true
-            scope.launch {
+            val generation = state.generation
+            state.pagingJob = scope.launch {
                 try {
                     val nextPage = state.sourcePage + 1
                     val page = withContext(Dispatchers.IO) {
                         container.aggregator.grouped(enabledSources, keyword, nextPage)
                     }
+                    if (state.generation != generation) return@launch
                     state.sourcePage = nextPage
-                    state.sourceHasMore = page.items.isNotEmpty()
-                    state.sourceOutcome = state.sourceOutcome?.let { current ->
+                    state.sourceHasMore = page.items.isNotEmpty() && (page.pageCount <= 0 || nextPage < page.pageCount)
+                    val merged = state.sourceOutcome?.let { current ->
                         container.aggregator.merge(listOf(current, page))
                     } ?: page
+                    state.sourceOutcome = rankManualSearch(merged, keyword, state.doubanResults)
                 } finally {
-                    state.sourceLoadingMore = false
+                    if (state.generation == generation) state.sourceLoadingMore = false
                 }
             }
         }
@@ -571,6 +603,7 @@ private fun SourceResults(
                         text = buildString {
                             append("找到 ${groups.size} 部 · ${enabledSources.size} 个源")
                             append(" · 第 ${state.sourcePage} 页")
+                            if (state.sourceLoading) append(" · 正在补搜")
                             if (outcome.failedSources.isNotEmpty()) {
                                 append(" · ${outcome.failedSources.size} 个源超时")
                             }
