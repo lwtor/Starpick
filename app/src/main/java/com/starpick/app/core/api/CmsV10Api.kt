@@ -70,7 +70,7 @@ class CmsV10Api(private val client: HttpClient) {
     }
 
     private suspend fun requestHealth(site: SourceSite): SourceHealth {
-        val response = client.get(endpoint(site.baseUrl)) {
+        val response = client.get(cmsVodEndpoint(site.baseUrl)) {
             url {
                 parameters.append("ac", "list")
                 parameters.append("pg", "1")
@@ -90,7 +90,7 @@ class CmsV10Api(private val client: HttpClient) {
 
     private suspend fun fetch(site: SourceSite, params: Map<String, String>): CmsPage {
         val response = try {
-            client.get(endpoint(site.baseUrl)) {
+            client.get(cmsVodEndpoint(site.baseUrl)) {
                 url {
                     params.forEach { (key, value) -> parameters.append(key, value) }
                 }
@@ -148,16 +148,6 @@ class CmsV10Api(private val client: HttpClient) {
             playFrom = obj.text("vod_play_from"),
             playUrl = obj.text("vod_play_url"),
         )
-    }
-
-    /** 用户可能填站点根、api.php 或完整 provide 路径，三种都收。 */
-    private fun endpoint(baseUrl: String): String {
-        val raw = baseUrl.trim().substringBefore("?").trimEnd('/')
-        return when {
-            raw.contains("/provide/vod") -> raw
-            raw.endsWith("/api.php") -> "$raw/provide/vod"
-            else -> "$raw/api.php/provide/vod"
-        }
     }
 
     /** 封面常给相对路径，按站点 origin 补全。 */

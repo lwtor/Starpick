@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -34,6 +35,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +46,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +61,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.starpick.app.AppContainer
+import com.starpick.app.core.api.MAX_SOURCE_IMPORT_LENGTH
 import com.starpick.app.core.api.SourceHealth
+import com.starpick.app.core.api.SourceImportPlan
+import com.starpick.app.core.api.planSourceImport
 import com.starpick.app.core.model.SourceSite
 import com.starpick.app.ui.component.EmptyState
 import com.starpick.app.ui.component.GhostButton
@@ -67,7 +73,9 @@ import com.starpick.app.ui.component.StatusPill
 import com.starpick.app.ui.component.settingsCard
 import com.starpick.app.ui.theme.Accent
 import com.starpick.app.ui.theme.Ink
+import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -92,7 +100,7 @@ class SourceHealthUiState {
  * 采集源属于「配一次就不管」的设置项，长期摆在设置首屏会挤掉真正常看的东西
  * （缓存占用、版本更新）。这里收进独立页面，首屏只留一行摘要。
  *
- * 页面只有一个主动作：**全部检测**。不做进页面自动探活 —— 用户配了七八个源，
+ * 不做进页面自动探活 —— 用户配了七八个源，
  * 每进一次设置就打十几个请求既慢又容易被源站限流；要结论就点一次。
  */
 @Composable
@@ -104,6 +112,8 @@ fun SourceScreen(
     val sources by container.store.sources.collectAsState()
     val scope = rememberCoroutineScope()
     var showAddSheet by remember { mutableStateOf(false) }
+    var showImport by rememberSaveable { mutableStateOf(false) }
+    var importNotice by rememberSaveable { mutableStateOf<String?>(null) }
 
     BackHandler(onBack = onBack)
 
@@ -183,6 +193,27 @@ fun SourceScreen(
                 )
             }
 
+            item {
+                GhostButton(
+                    text = "一键导入",
+                    icon = Icons.Filled.Add,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        importNotice = null
+                        showImport = true
+                    },
+                )
+                importNotice?.let {
+                    Text(
+                        text = it,
+                        color = Ink.Text2,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
             if (sources.isEmpty()) {
                 item {
                     EmptyState(
@@ -222,9 +253,104 @@ fun SourceScreen(
         }
     }
 
+    if (showImport) {
+        ImportSourcesDialog(
+            container = container,
+            sources = sources,
+            onDismiss = { showImport = false },
+            onImported = {
+                importNotice = importSummary(it, imported = true)
+                showImport = false
+            },
+        )
+    }
+
     if (showAddSheet) {
         AddSourceSheet(container = container, onDismiss = { showAddSheet = false })
     }
+}
+
+private fun importSummary(plan: SourceImportPlan, imported: Boolean = false): String =
+    buildString {
+        append(if (imported) "已导入 " else "可导入 ")
+        append("${plan.entries.size} 条")
+        if (plan.duplicates > 0) append("，跳过重复 ${plan.duplicates} 条")
+        if (plan.invalidLines.isNotEmpty()) {
+            append("，无效 ${plan.invalidLines.size} 行")
+            append("（第 ${plan.invalidLines.take(5).joinToString("、")} 行")
+            if (plan.invalidLines.size > 5) append("等")
+            append("）")
+        }
+    }
+
+@Composable
+private fun ImportSourcesDialog(
+    container: AppContainer,
+    sources: List<SourceSite>,
+    onDismiss: () -> Unit,
+    onImported: (SourceImportPlan) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var input by rememberSaveable { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
+    val tooLong = input.length > MAX_SOURCE_IMPORT_LENGTH
+    val plan = remember(input, sources) {
+        if (tooLong) null else planSourceImport(input, sources.map { it.baseUrl })
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("一键导入") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("粘贴苹果 CMS V10 地址，每行一条。可以只写地址，也可以写名称和地址。")
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = {
+                        input = it.take(MAX_SOURCE_IMPORT_LENGTH + 1)
+                        saveFailed = false
+                    },
+                    label = { Text("视频源列表") },
+                    placeholder = { Text("示例源 https://example.com/api.php/provide/vod") },
+                    minLines = 3,
+                    maxLines = 5,
+                    enabled = !saving,
+                    isError = tooLong,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (tooLong) {
+                    Text("内容太长，请分批粘贴。", color = MaterialTheme.colorScheme.error)
+                } else if (input.isNotBlank() && plan != null) {
+                    Text(importSummary(plan))
+                }
+                if (saveFailed) {
+                    Text("保存失败，原有配置未更改。请重试。", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !saving && plan?.entries?.isNotEmpty() == true,
+                onClick = {
+                    saving = true
+                    saveFailed = false
+                    scope.launch {
+                        try {
+                            onImported(container.store.importSources(input))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: IOException) {
+                            saveFailed = true
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+            ) { Text(if (saving) "导入中…" else "导入并启用") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") } },
+    )
 }
 
 // ---------------------------------------------------------------- 顶栏

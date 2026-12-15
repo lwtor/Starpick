@@ -1,6 +1,10 @@
 package com.starpick.app.platform.storage
 
 import android.content.Context
+import android.util.AtomicFile
+import com.starpick.app.core.api.MAX_SOURCE_IMPORT_LENGTH
+import com.starpick.app.core.api.SourceImportPlan
+import com.starpick.app.core.api.planSourceImport
 import com.starpick.app.core.model.DownloadTask
 import com.starpick.app.core.model.SourceSite
 import com.starpick.app.core.model.VodItem
@@ -9,6 +13,7 @@ import com.starpick.app.core.model.WatchProgress
 import com.starpick.app.core.repository.LibraryRepository
 import com.starpick.app.core.repository.SourceRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +71,37 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
             baseUrl = baseUrl.trim().trimEnd('/'),
         )
         mutate { it.copy(sources = it.sources + site) }
+    }
+
+    /** Recheck duplicates under the same lock used by other source edits. */
+    internal suspend fun importSources(text: String): SourceImportPlan {
+        require(text.length <= MAX_SOURCE_IMPORT_LENGTH)
+        return mutex.withLock {
+            val current = state.value
+            val plan = planSourceImport(text, current.sources.map { it.baseUrl })
+            if (plan.entries.isNotEmpty()) {
+                val next = current.copy(sources = current.sources + plan.entries.map {
+                    SourceSite(id = UUID.randomUUID().toString(), name = it.name, baseUrl = it.baseUrl)
+                })
+                // Once writing begins, publish exactly the state that reached disk.
+                withContext(NonCancellable) {
+                    withContext(Dispatchers.IO) {
+                        val atomic = AtomicFile(file)
+                        val stream = atomic.startWrite()
+                        try {
+                            stream.write(next.toJson().toString().toByteArray(Charsets.UTF_8))
+                            atomic.finishWrite(stream)
+                        } catch (failure: Exception) {
+                            atomic.failWrite(stream)
+                            throw failure
+                        }
+                    }
+                    state.value = next
+                    publish(next)
+                }
+            }
+            plan
+        }
     }
 
     override suspend fun remove(id: String) = mutate { snapshot ->
@@ -192,8 +228,7 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
     }
 
     private fun load(): State = runCatching {
-        if (!file.exists()) return State()
-        val text = file.readText()
+        val text = AtomicFile(file).readFully().toString(Charsets.UTF_8)
         if (text.isBlank()) State() else Json.parseToJsonElement(text).jsonObject.toState()
     }.getOrDefault(State())
 
