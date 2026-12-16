@@ -26,9 +26,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,7 +36,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,9 +49,9 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.starpick.app.AppContainer
 import com.starpick.app.core.model.DownloadTask
-import com.starpick.app.core.model.OfflineTab
 import com.starpick.app.core.model.OfflineTitleGroup
 import com.starpick.app.core.model.groupOfflineTitles
+import com.starpick.app.core.model.isActiveDownload
 import com.starpick.app.ui.component.EmptyState
 import com.starpick.app.ui.component.StatusPill
 import com.starpick.app.ui.component.settingsCard
@@ -65,18 +62,11 @@ import com.starpick.app.ui.theme.Ink
 fun DownloadsScreen(container: AppContainer, onBack: () -> Unit) {
     val jobs by container.store.downloads.collectAsState()
     val sources by container.store.sources.collectAsState()
-    var tab by rememberSaveable {
-        mutableStateOf(
-            when {
-                jobs.any(OfflineTab.ACTIVE::includes) -> OfflineTab.ACTIVE
-                jobs.any(OfflineTab.COMPLETE::includes) -> OfflineTab.COMPLETE
-                jobs.isNotEmpty() -> OfflineTab.FAILED
-                else -> OfflineTab.COMPLETE
-            },
-        )
-    }
-    val titleGroups = remember(jobs, tab) { groupOfflineTitles(jobs, tab) }
-    var openGroups by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val titleGroups = remember(jobs) { groupOfflineTitles(jobs) }
+    val activeCount = remember(jobs) { jobs.count { it.isActiveDownload } }
+    val completedCount = remember(jobs) { jobs.count { it.status == DownloadTask.Status.DONE } }
+    val failedCount = jobs.size - activeCount - completedCount
+    var collapsedGroups by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var removeKey by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmClearCompleted by rememberSaveable { mutableStateOf(false) }
 
@@ -91,96 +81,71 @@ fun DownloadsScreen(container: AppContainer, onBack: () -> Unit) {
             Text("离线下载", style = MaterialTheme.typography.titleLarge, color = Ink.Text1)
         }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OfflineTab.entries.forEach { entry ->
-                FilterChip(
-                    selected = tab == entry,
-                    onClick = { tab = entry },
-                    label = {
-                        val count = jobs.count(entry::includes)
-                        Text("${entry.label} $count")
-                    },
-                )
-            }
-        }
-
-        val subtitle = when (tab) {
-            OfflineTab.COMPLETE -> "按影片整理已完成的下载记录"
-            OfflineTab.ACTIVE -> "查看下载进度和排队中的剧集"
-            OfflineTab.FAILED -> "查看失败原因，可逐集重试"
-        }
-        FlowRow(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.Text2,
-                modifier = Modifier.padding(vertical = 12.dp),
-            )
-            if (tab == OfflineTab.COMPLETE && titleGroups.isNotEmpty()) {
-                TextButton(onClick = { confirmClearCompleted = true }) { Text("清除完成记录") }
-            }
-        }
-
-        key(tab) {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                state = rememberLazyListState(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        if (jobs.isNotEmpty()) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (titleGroups.isEmpty()) {
-                    item {
-                        val title = if (jobs.isEmpty()) "还没有离线下载" else when (tab) {
-                            OfflineTab.COMPLETE -> "还没有完成的下载"
-                            OfflineTab.ACTIVE -> "当前没有进行中的下载"
-                            OfflineTab.FAILED -> "没有失败的下载"
-                        }
-                        EmptyState(
-                            title = title,
-                            description = if (jobs.isEmpty()) "在影视详情的选集区点「离线下载」，选择剧集后加入队列。"
-                            else "可以切换上方分类查看其他任务。",
-                            icon = Icons.Filled.Download,
-                        )
-                    }
+                Text(
+                    "进行中 $activeCount · 已完成 $completedCount · 失败 $failedCount",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.Text2,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+                if (completedCount > 0) {
+                    TextButton(onClick = { confirmClearCompleted = true }) { Text("清除完成记录") }
                 }
-                titleGroups.forEach { group ->
-                    val expandable = group.tasks.size > 1
-                    val open = !expandable || group.key in openGroups
-                    item(key = "title:${group.key}") {
-                        OfflineTitleCard(
-                            group = group,
-                            sourceName = sources.firstOrNull { it.id == group.sourceId }?.name,
-                            expandable = expandable,
-                            expanded = open,
-                            onExpand = {
-                                openGroups = ArrayList(if (open) openGroups - group.key else openGroups + group.key)
-                            },
-                            singleTask = if (!expandable) {
-                                {
-                                    val task = group.tasks.single()
-                                    OfflineTaskRow(
-                                        task = task,
-                                        onRetry = { container.downloadManager.retry(task) },
-                                        onRemove = { removeKey = task.key },
-                                        nested = true,
-                                    )
-                                }
-                            } else null,
-                        )
-                    }
-                    if (expandable && open) items(group.tasks, key = { "task:${it.key}" }) { task ->
-                        OfflineTaskRow(
-                            task = task,
-                            onRetry = { container.downloadManager.retry(task) },
-                            onRemove = { removeKey = task.key },
-                        )
-                    }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            state = rememberLazyListState(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (titleGroups.isEmpty()) {
+                item {
+                    EmptyState(
+                        title = "还没有离线下载",
+                        description = "在影视详情的选集区点「离线下载」，选择剧集后加入队列。",
+                        icon = Icons.Filled.Download,
+                    )
+                }
+            }
+            titleGroups.forEach { group ->
+                val expandable = group.tasks.size > 1
+                val open = !expandable || group.key !in collapsedGroups
+                item(key = "title:${group.key}") {
+                    OfflineTitleCard(
+                        group = group,
+                        sourceName = sources.firstOrNull { it.id == group.sourceId }?.name,
+                        expandable = expandable,
+                        expanded = open,
+                        onExpand = {
+                            collapsedGroups = ArrayList(
+                                if (open) collapsedGroups + group.key else collapsedGroups - group.key,
+                            )
+                        },
+                        singleTask = if (!expandable) {
+                            {
+                                val task = group.tasks.single()
+                                OfflineTaskRow(
+                                    task = task,
+                                    onRetry = { container.downloadManager.retry(task) },
+                                    onRemove = { removeKey = task.key },
+                                    nested = true,
+                                )
+                            }
+                        } else null,
+                    )
+                }
+                if (expandable && open) items(group.tasks, key = { "task:${it.key}" }) { task ->
+                    OfflineTaskRow(
+                        task = task,
+                        onRetry = { container.downloadManager.retry(task) },
+                        onRemove = { removeKey = task.key },
+                    )
                 }
             }
         }
@@ -202,7 +167,7 @@ fun DownloadsScreen(container: AppContainer, onBack: () -> Unit) {
     }
 
     jobs.firstOrNull { it.key == removeKey }?.let { task ->
-        val ongoing = OfflineTab.ACTIVE.includes(task)
+        val ongoing = task.isActiveDownload
         AlertDialog(
             onDismissRequest = { removeKey = null },
             title = { Text(if (ongoing) "取消下载？" else "移除下载记录？") },
@@ -290,7 +255,7 @@ private fun OfflineTaskRow(
         DownloadTask.Status.DONE -> "已完成" to Accent.Online
         DownloadTask.Status.FAILED -> "失败" to Accent.New
     }
-    val ongoing = OfflineTab.ACTIVE.includes(task)
+    val ongoing = task.isActiveDownload
     Column(
         Modifier.fillMaxWidth()
             .then(if (nested) Modifier.padding(start = 8.dp) else Modifier.padding(start = 12.dp).settingsCard())
@@ -307,9 +272,7 @@ private fun OfflineTaskRow(
                 modifier = Modifier.weight(1f),
             )
             if (task.status == DownloadTask.Status.FAILED) {
-                IconButton(onClick = onRetry) {
-                    Icon(Icons.Filled.Refresh, "重试 ${task.displayEpisode()}", tint = Accent.Brand)
-                }
+                TextButton(onClick = onRetry) { Text("重试", color = Accent.Brand) }
             }
             IconButton(onClick = onRemove) {
                 Icon(
