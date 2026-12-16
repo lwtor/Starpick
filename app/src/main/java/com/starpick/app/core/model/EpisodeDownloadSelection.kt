@@ -4,7 +4,7 @@ import com.starpick.app.core.parser.StreamUrl
 import java.net.URI
 
 /**
- * Snapshot of the line displayed when the user opened the dialog.
+ * Snapshot of the line displayed when the user entered download selection.
  * A late refresh of sources must not swap the source, line, or episode behind the user's selection.
  */
 internal class EpisodeDownloadSelection private constructor(
@@ -16,11 +16,21 @@ internal class EpisodeDownloadSelection private constructor(
 ) {
     val hasDownloadableEpisodes: Boolean get() = downloadableIndexes.isNotEmpty()
 
+    fun taskKey(index: Int): String = DownloadTask.keyOf(item.sourceId, item.vodId, lineIndex, index)
+
+    fun selectableIndexes(statusOf: (String) -> DownloadTask.Status?): Set<Int> =
+        downloadableIndexes.filterTo(linkedSetOf()) { index ->
+            when (statusOf(taskKey(index))) {
+                null, DownloadTask.Status.FAILED -> true
+                else -> false
+            }
+        }
+
     fun tasksFor(indexes: Collection<Int>, now: Long): List<DownloadTask> =
         indexes.distinct().sorted().filter { it in downloadableIndexes }.map { index ->
             val episode = episodes[index]
             DownloadTask(
-                key = DownloadTask.keyOf(item.sourceId, item.vodId, lineIndex, index),
+                key = taskKey(index),
                 title = item.title,
                 cover = item.cover,
                 sourceId = item.sourceId,

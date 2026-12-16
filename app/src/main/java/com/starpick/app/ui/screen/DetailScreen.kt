@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,7 +75,6 @@ import com.starpick.app.core.search.pickGroup
 import com.starpick.app.core.search.match.MatchTrace
 import com.starpick.app.ui.component.EmptyState
 import com.starpick.app.ui.component.EpisodeCell
-import com.starpick.app.ui.component.FlowPosterGrid
 import com.starpick.app.ui.component.GhostButton
 import com.starpick.app.ui.component.LineChip
 import com.starpick.app.ui.component.PrimaryButton
@@ -159,7 +159,6 @@ fun DetailScreen(
     var lineIndex by remember(group) { mutableStateOf(0) }
     var browsedLine by remember(group) { mutableStateOf<Pair<String, Int>?>(null) }
     var expanded by remember(group) { mutableStateOf(false) }
-    var downloadSelection by remember(group) { mutableStateOf<EpisodeDownloadSelection?>(null) }
     var douban by remember(group) { mutableStateOf<DoubanDetail?>(null) }
     var doubanLoading by remember(group) { mutableStateOf(true) }
     // 是否仍在后台找源：只有豆瓣条目起步（占位组）时为真，补到真实源或确认找不到后清零。
@@ -177,10 +176,6 @@ fun DetailScreen(
 
     // 占位条目（sourceId 空）表示"还没解析到源"，不能当成真源展示或持久化。
     val hasRealSource = items.any { it.sourceId.isNotBlank() }
-
-    // 横屏播放中：由 PlayerSurface 的 BackHandler 先响应，只退全屏；
-    // 其余情况（含横屏但未播放）直接退出详情页。
-    BackHandler(enabled = !isLandscape || playing == null) { onBack() }
 
     // 豆瓣详情有两个用途：渲染资料卡，以及给匹配锚点补年份。
     //
@@ -429,6 +424,64 @@ fun DetailScreen(
     val safeLineIndex = lineIndex.coerceIn(0, (playGroups.size - 1).coerceAtLeast(0))
     val episodes = playGroups.getOrNull(safeLineIndex)?.episodes.orEmpty()
 
+    val downloadOffer = remember(resolved, selected.key, safeLineIndex, playGroups) {
+        // 等当前源加载完才提供下载；切源、切线路或换了播放地址会退出选集模式。
+        playGroups.getOrNull(safeLineIndex)?.let {
+            EpisodeDownloadSelection.create(resolved, safeLineIndex, it)
+        }
+    }
+    val downloadJobs by container.store.downloads.collectAsState()
+    val statusByKey = remember(downloadJobs) { downloadJobs.associate { it.key to it.status } }
+    val selectable = remember(downloadOffer, statusByKey) {
+        downloadOffer?.selectableIndexes(statusByKey::get).orEmpty()
+    }
+    val detailsListState = rememberLazyListState()
+    var pickingDownloads by remember(downloadOffer) { mutableStateOf(false) }
+    var pickedDownloads by remember(downloadOffer) { mutableStateOf(emptySet<Int>()) }
+    var submittingDownloads by remember(group) { mutableStateOf(false) }
+    val pickedNow = pickedDownloads intersect selectable
+
+    fun closeDownloadSelection() {
+        pickingDownloads = false
+        pickedDownloads = emptySet()
+    }
+
+    fun queueDownloads(indexes: Set<Int>) {
+        if (submittingDownloads) return
+        val offer = downloadOffer ?: return
+        val tasks = offer.tasksFor(indexes intersect selectable, System.currentTimeMillis())
+        if (tasks.isEmpty()) return
+        submittingDownloads = true
+        scope.launch {
+            try {
+                val count = container.downloadManager.enqueue(tasks)
+                closeDownloadSelection()
+                val message = when {
+                    count == 0 -> "选中的集已在下载列表中"
+                    count < tasks.size -> "已加入 $count 集，其余已在下载列表中"
+                    else -> "已加入下载队列 · $count 集"
+                }
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, "未能确认加入下载队列，请到下载管理查看", Toast.LENGTH_SHORT).show()
+            } finally {
+                submittingDownloads = false
+            }
+        }
+    }
+
+    // 横屏播放由 PlayerSurface 处理返回；其余状态先退出选集模式。
+    val onDetailBack: () -> Unit = {
+        if (pickingDownloads || submittingDownloads) {
+            if (!submittingDownloads) closeDownloadSelection()
+        } else {
+            onBack()
+        }
+    }
+    BackHandler(enabled = !isLandscape || playing == null, onBack = onDetailBack)
+
     /**
      * 用记录里的线路/集号在当前源上开播。
      *
@@ -498,7 +551,10 @@ fun DetailScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (isLandscape && playing != null) Modifier else Modifier.statusBarsPadding()),
+                .then(
+                    if (isLandscape && playing != null) Modifier
+                    else Modifier.statusBarsPadding().navigationBarsPadding(),
+                ),
         ) {
             // ── 1. 顶部：严格 16:9 的封面（豆瓣海报）⇄ 播放器，Crossfade 平滑切换。
             Box(
@@ -550,7 +606,7 @@ fun DetailScreen(
                         cover = douban?.cover?.takeIf { it.isNotBlank() } ?: resolved.cover,
                         rate = douban?.rate.orEmpty(),
                         year = douban?.year.orEmpty(),
-                        onBack = onBack,
+                        onBack = onDetailBack,
                         onPlay = {
                             val record = resumeRecord
                             if (record != null) {
@@ -567,7 +623,8 @@ fun DetailScreen(
         // ── 2 / 3. 下方详情：横屏播放时让位给全屏播放器，其余时候照常显示。
         if (!(isLandscape && playing != null)) {
             LazyColumn(
-                modifier = Modifier.weight(1f).navigationBarsPadding(),
+                modifier = Modifier.weight(1f),
+                state = detailsListState,
                 contentPadding = PaddingValues(bottom = 28.dp),
             ) {
                 val favorite = favorites.any { it.key == resolved.key }
@@ -798,96 +855,105 @@ fun DetailScreen(
                     }
                 }
 
-                item {
-                    val line = playGroups.getOrNull(safeLineIndex)
-                    val ready = resolved.key == selected.key
-                    val target = remember(resolved, ready, safeLineIndex, line) {
-                        // 异步切源时不把旧线路交给下载对话框。
-                        if (ready && line != null) EpisodeDownloadSelection.create(resolved, safeLineIndex, line)
-                        else null
-                    }
-                    val unavailableHint = when {
-                        !ready || enriching && !hasRealSource -> "正在加载线路…"
-                        target == null -> "当前线路暂无可下载的剧集"
-                        !target.hasDownloadableEpisodes -> "当前线路没有可下载的直链，可换一条线路"
+                item(key = "episode-header") {
+                    val note = when {
+                        pickingDownloads && downloadOffer != null ->
+                            listOf(downloadOffer.item.sourceName, downloadOffer.lineName)
+                                .filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                        downloadOffer == null -> null
+                        !downloadOffer.hasDownloadableEpisodes -> "这条线路不支持离线下载，可换一条线路"
+                        selectable.isEmpty() -> "本线路可下载的集已在下载管理中"
                         else -> null
                     }
-                    DetailDownloadActions(
-                        selection = target,
-                        unavailableHint = unavailableHint,
-                        onDownload = { target?.let { downloadSelection = it } },
-                        onOpenDownloads = onOpenDownloads,
+                    DetailEpisodeHeader(
+                        count = episodes.size,
+                        selecting = pickingDownloads,
+                        canDownload = selectable.isNotEmpty() && !submittingDownloads,
+                        singleEpisode = episodes.size == 1,
+                        note = note,
+                        onStart = {
+                            if (episodes.size == 1) {
+                                queueDownloads(setOf(0))
+                            } else {
+                                // 底部工具栏出现会缩小可视区，把原有选集定位到可视区顶部。
+                                val headerIndex = detailsListState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.key == "episode-header" }?.index
+                                pickingDownloads = true
+                                if (headerIndex != null) detailsListState.requestScrollToItem(headerIndex)
+                            }
+                        },
+                        onManage = onOpenDownloads,
                     )
                 }
-                item {
-                    SectionHeader(
-                        title = "选集",
-                        trailing = if (episodes.isEmpty()) null else "共 ${episodes.size} 集",
-                    )
-                }
-                item {
-                    if (episodes.isEmpty()) {
+                if (episodes.isEmpty()) {
+                    item {
                         Text(
                             text = "该源没有返回播放地址，可换一个源或检查采集站配置",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Ink.Text2,
                             modifier = Modifier.padding(horizontal = 20.dp),
                         )
-                    } else {
-                        val activeEpisode = playing?.episodeOn(resolved.key, safeLineIndex, episodes.size)
-                        FlowPosterGrid(
-                            columns = 5,
-                            itemCount = episodes.size,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                            horizontalSpacing = 8.dp,
-                            verticalSpacing = 8.dp,
-                        ) { index, itemModifier ->
-                            EpisodeCell(
-                                label = "${index + 1}",
-                                modifier = itemModifier,
-                                selected = activeEpisode == index,
-                                // 只标记最后播放的那一集；之前播过的不再铺成一片「已看过」的暗格子。
-                                onClick = {
-                                    val active = playing
-                                    if (active != null && active.item.key == resolved.key) {
-                                        playing = active.copy(groupIndex = safeLineIndex, episodeIndex = index)
-                                    } else {
-                                        playing = PlayTarget(resolved, safeLineIndex, index)
-                                    }
-                                },
-                            )
+                    }
+                } else {
+                    val activeEpisode = playing?.episodeOn(resolved.key, safeLineIndex, episodes.size)
+                    val columns = 5
+                    items((episodes.size + columns - 1) / columns, key = { "episode-row:$it" }) { row ->
+                        val start = row * columns
+                        val end = minOf(start + columns, episodes.size)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (index in start until end) {
+                                if (pickingDownloads && downloadOffer != null) {
+                                    DownloadEpisodeCell(
+                                        number = index + 1,
+                                        name = episodes[index].name,
+                                        status = statusByKey[downloadOffer.taskKey(index)],
+                                        eligible = index in selectable,
+                                        picked = index in pickedNow,
+                                        enabled = !submittingDownloads,
+                                        onToggle = {
+                                            pickedDownloads = if (index in pickedNow) pickedNow - index else pickedNow + index
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    EpisodeCell(
+                                        label = "${index + 1}",
+                                        modifier = Modifier.weight(1f),
+                                        selected = activeEpisode == index,
+                                        onClick = {
+                                            val active = playing
+                                            playing = if (active != null && active.item.key == resolved.key) {
+                                                active.copy(groupIndex = safeLineIndex, episodeIndex = index)
+                                            } else {
+                                                PlayTarget(resolved, safeLineIndex, index)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            repeat(columns - (end - start)) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
             }
+            if (pickingDownloads) {
+                DetailDownloadBar(
+                    pickedCount = pickedNow.size,
+                    allSelected = selectable.isNotEmpty() && pickedNow == selectable,
+                    canSelect = selectable.isNotEmpty(),
+                    busy = submittingDownloads,
+                    onToggleAll = {
+                        pickedDownloads = if (pickedNow == selectable) emptySet() else selectable
+                    },
+                    onCancel = ::closeDownloadSelection,
+                    onSubmit = { queueDownloads(pickedNow) },
+                )
+            }
         }
     }
-
-        downloadSelection?.let { selection ->
-            DownloadEpisodesDialog(
-                selection = selection,
-                onDismiss = { downloadSelection = null },
-                onConfirm = { picked ->
-                    downloadSelection = null
-                    val tasks = selection.tasksFor(picked, System.currentTimeMillis())
-                    scope.launch {
-                        try {
-                            val count = container.downloadManager.enqueue(tasks)
-                            val message = when {
-                                count == 0 -> "选中的集已在下载列表中"
-                                count < tasks.size -> "已加入 $count 集，其余已在下载列表中"
-                                else -> "已加入下载队列 · $count 集"
-                            }
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            Toast.makeText(context, "未能确认加入下载队列，请到下载管理查看", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-            )
-        }
     }
 }
 

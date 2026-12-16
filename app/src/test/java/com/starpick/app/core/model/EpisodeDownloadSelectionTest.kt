@@ -30,7 +30,7 @@ class EpisodeDownloadSelectionTest {
     }
 
     @Test
-    fun `refresh after dialog open does not replace its source line or media`() {
+    fun `refresh after selection starts does not replace its source line or media`() {
         val original = Episode("正片", "https://example.com/watched.mp4")
         val media = mutableListOf(original)
         val selection = requireNotNull(EpisodeDownloadSelection.create(source, 1, PlayGroup("本线路", media)))
@@ -41,6 +41,21 @@ class EpisodeDownloadSelectionTest {
         assertEquals(1, task.lineIndex)
         assertEquals(original.url, task.url)
         assertEquals("本线路", selection.lineName)
+    }
+
+    @Test
+    fun `batch selection excludes existing and unsupported tasks but can retry failures`() {
+        val line = PlayGroup("线路", List(5) { Episode("第 ${it + 1} 集", "https://example.com/$it.mp4") } +
+            Episode("分享页", "https://example.com/share"))
+        val selection = requireNotNull(EpisodeDownloadSelection.create(source, 1, line))
+        val states = mapOf(
+            selection.taskKey(0) to DownloadTask.Status.QUEUED,
+            selection.taskKey(1) to DownloadTask.Status.DOWNLOADING,
+            selection.taskKey(2) to DownloadTask.Status.DONE,
+            selection.taskKey(3) to DownloadTask.Status.FAILED,
+            DownloadTask.keyOf(source.sourceId, source.vodId, 0, 4) to DownloadTask.Status.DONE,
+        )
+        assertEquals(setOf(3, 4), selection.selectableIndexes(states::get))
     }
 
     @Test

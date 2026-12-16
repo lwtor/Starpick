@@ -78,10 +78,8 @@ class DownloadManager(private val container: AppContainer) {
         }
     }
 
-    fun clearFinished() {
-        container.appScope.launch {
-            _jobs.value.filter { it.isFinished }.forEach { container.store.removeDownload(it.key) }
-        }
+    fun clearCompleted() {
+        container.appScope.launch { container.store.clearCompletedDownloadRecords() }
     }
 
     private var currentKey: String? = null

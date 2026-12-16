@@ -204,6 +204,10 @@ class StarpickStore(context: Context) : SourceRepository, LibraryRepository {
         snapshot.copy(downloads = snapshot.downloads.filterNot { it.key == key })
     }
 
+    suspend fun clearCompletedDownloadRecords() = mutate { snapshot ->
+        snapshot.copy(downloads = snapshot.downloads.filterNot { it.status == DownloadTask.Status.DONE })
+    }
+
     suspend fun clearDownloads() = mutate { it.copy(downloads = emptyList()) }
 
     private suspend fun mutate(transform: (State) -> State) {
