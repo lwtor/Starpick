@@ -32,8 +32,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -154,7 +154,7 @@ fun DetailScreen(
     var items by remember(group) { mutableStateOf(group.items.distinctBy { it.key }) }
     var selected by remember(group) { mutableStateOf(group.items.first()) }
     var resolved by remember(group) { mutableStateOf(group.items.first()) }
-    var favorite by remember(group) { mutableStateOf(false) }
+    val favorites by container.store.favorites.collectAsState()
     var resumeRecord by remember(group) { mutableStateOf<WatchProgress?>(null) }
     var lineIndex by remember(group) { mutableStateOf(0) }
     var browsedLine by remember(group) { mutableStateOf<Pair<String, Int>?>(null) }
@@ -399,7 +399,6 @@ fun DetailScreen(
                 }
             }
             val record = container.store.progressFor(base.historyKey)
-            val isFavorite = container.store.isFavorite(base.key)
             if (requested != selected) return@LaunchedEffect
             resolved = base
             // 从「继续观看」直接进播放时，若条目需要补详情，同步把播放器换成补全后的源。
@@ -418,7 +417,6 @@ fun DetailScreen(
             val activeLine = playing?.takeIf { it.item.key == base.key }?.groupIndex
             val explicitLine = browsedLine?.takeIf { it.first == base.key }?.second
             lineIndex = (explicitLine ?: activeLine ?: recorded ?: preferred).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-            favorite = isFavorite
         }
     }
 
@@ -569,9 +567,16 @@ fun DetailScreen(
         // ── 2 / 3. 下方详情：横屏播放时让位给全屏播放器，其余时候照常显示。
         if (!(isLandscape && playing != null)) {
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).navigationBarsPadding(),
                 contentPadding = PaddingValues(bottom = 28.dp),
             ) {
+                val favorite = favorites.any { it.key == resolved.key }
+                val canFavorite = resolved.key == selected.key
+                val toggleFavorite: () -> Unit = {
+                    val target = resolved
+                    scope.launch { container.store.toggleFavorite(target) }
+                }
+
                 // 播放中补一条紧凑片名条，方便边看边确认当前集。
                 val activeTarget = playing
                 if (activeTarget != null) {
@@ -606,6 +611,7 @@ fun DetailScreen(
                                     )
                                 }
                             }
+                            DetailFavoriteButton(favorite, canFavorite, toggleFavorite)
                         }
                     }
                 }
@@ -620,11 +626,12 @@ fun DetailScreen(
                     ) { expanded = !expanded }
                 }
 
-                // 播放入口（收藏已改为顶部悬浮 FAB）。
+                // 收藏与播放同排，滚动时不覆盖选集。
                 if (playing == null) {
                     item {
                         Row(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val record = resumeRecord
@@ -637,7 +644,7 @@ fun DetailScreen(
                             PrimaryButton(
                                 text = label,
                                 icon = Icons.Filled.PlayArrow,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.weight(1f),
                                 enabled = record != null || episodes.isNotEmpty(),
                                 onClick = {
                                     val record = resumeRecord
@@ -648,32 +655,9 @@ fun DetailScreen(
                                     }
                                 },
                             )
+                            DetailFavoriteButton(favorite, canFavorite, toggleFavorite)
                         }
                     }
-                }
-
-                item {
-                    DetailDownloadActions(
-                        onDownload = {
-                            // 异步切源时不把刚切走的源交给下载对话框。
-                            val line = playGroups.getOrNull(safeLineIndex)
-                            val target = if (resolved.key == selected.key && line != null) {
-                                EpisodeDownloadSelection.create(resolved, safeLineIndex, line)
-                            } else {
-                                null
-                            }
-                            when {
-                                target == null -> Toast.makeText(
-                                    context, "当前线路暂无播放地址，请等待加载或换一条线路", Toast.LENGTH_SHORT,
-                                ).show()
-                                !target.hasDownloadableEpisodes -> Toast.makeText(
-                                    context, "当前线路没有可下载的直链，请换一条线路", Toast.LENGTH_SHORT,
-                                ).show()
-                                else -> downloadSelection = target
-                            }
-                        },
-                        onOpenDownloads = onOpenDownloads,
-                    )
                 }
 
                 // ── 底部：视频源及源相关信息。
@@ -815,6 +799,27 @@ fun DetailScreen(
                 }
 
                 item {
+                    val line = playGroups.getOrNull(safeLineIndex)
+                    val ready = resolved.key == selected.key
+                    val target = remember(resolved, ready, safeLineIndex, line) {
+                        // 异步切源时不把旧线路交给下载对话框。
+                        if (ready && line != null) EpisodeDownloadSelection.create(resolved, safeLineIndex, line)
+                        else null
+                    }
+                    val unavailableHint = when {
+                        !ready || enriching && !hasRealSource -> "正在加载线路…"
+                        target == null -> "当前线路暂无可下载的剧集"
+                        !target.hasDownloadableEpisodes -> "当前线路没有可下载的直链，可换一条线路"
+                        else -> null
+                    }
+                    DetailDownloadActions(
+                        selection = target,
+                        unavailableHint = unavailableHint,
+                        onDownload = { target?.let { downloadSelection = it } },
+                        onOpenDownloads = onOpenDownloads,
+                    )
+                }
+                item {
                     SectionHeader(
                         title = "选集",
                         trailing = if (episodes.isEmpty()) null else "共 ${episodes.size} 集",
@@ -858,29 +863,6 @@ fun DetailScreen(
         }
     }
 
-        // 收藏改为悬浮 FAB：竖屏常驻右下角，横屏全屏播放时让位给播放器。
-        if (!(isLandscape && playing != null)) {
-            FloatingActionButton(
-                onClick = {
-                    scope.launch {
-                        container.store.toggleFavorite(resolved)
-                        favorite = container.store.isFavorite(resolved.key)
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(16.dp)
-                    .navigationBarsPadding(),
-                containerColor = if (favorite) Accent.Gold else Ink.Raised,
-                contentColor = if (favorite) Color.Black else Ink.Text1,
-            ) {
-                Icon(
-                    imageVector = if (favorite) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                    contentDescription = "收藏",
-                )
-            }
-        }
-
         downloadSelection?.let { selection ->
             DownloadEpisodesDialog(
                 selection = selection,
@@ -906,6 +888,21 @@ fun DetailScreen(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun DetailFavoriteButton(favorite: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    IconButton(onClick = onToggle, enabled = enabled) {
+        Icon(
+            imageVector = if (favorite) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+            contentDescription = if (favorite) "取消收藏" else "添加收藏",
+            tint = when {
+                !enabled -> Ink.Text3
+                favorite -> Accent.Gold
+                else -> Ink.Text1
+            },
+        )
     }
 }
 
