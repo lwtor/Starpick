@@ -250,7 +250,13 @@ private fun OfflineTitleCard(
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(group.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    group.title,
+                    color = Ink.Text1,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 val episodeCount = group.tasks.map { it.episodeIndex }.distinct().size
                 val countLabel = if (episodeCount == group.tasks.size) "$episodeCount 集"
                     else "$episodeCount 集 · ${group.tasks.size} 条线路记录"
